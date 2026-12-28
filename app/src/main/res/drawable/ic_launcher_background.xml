@@ -6,7 +6,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep obsidian to midnight-indigo gradient -->
+    <!-- Warm matte charcoal base gradient -->
     <path android:pathData="M0,0H108V108H0Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -16,34 +16,34 @@
                 android:startY="0"
                 android:type="linear">
                 <item
-                    android:color="#FF07090F"
+                    android:color="#FF0C0C0E"
                     android:offset="0" />
                 <item
-                    android:color="#FF0E1324"
-                    android:offset="0.5" />
+                    android:color="#FF151518"
+                    android:offset="0.55" />
                 <item
-                    android:color="#FF151B30"
+                    android:color="#FF1C1C21"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle luminous radial glow in the center -->
-    <path android:pathData="M54,10A44,44 0 1,1 53.99,10Z">
+    <!-- Subtle warm sand and sage radial glow -->
+    <path android:pathData="M54,12A42,42 0 1,1 53.99,12Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
                 android:centerY="52"
-                android:gradientRadius="44"
+                android:gradientRadius="42"
                 android:type="radial">
                 <item
-                    android:color="#446366F1"
+                    android:color="#33D4A373"
                     android:offset="0" />
                 <item
-                    android:color="#2222D3EE"
-                    android:offset="0.45" />
+                    android:color="#1A84A98C"
+                    android:offset="0.5" />
                 <item
-                    android:color="#0007090F"
+                    android:color="#000E0E10"
                     android:offset="1" />
             </gradient>
         </aapt:attr>

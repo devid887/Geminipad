@@ -2,6 +2,12 @@ plugins {
     id 'com.android.application'
 }
 
+def keystoreFilePath = System.getenv('KEYSTORE_FILE')
+def keystorePassword = System.getenv('KEYSTORE_PASSWORD')
+def releaseKeyAlias = System.getenv('KEY_ALIAS')
+def releaseKeyPassword = System.getenv('KEY_PASSWORD')
+def hasReleaseSigning = keystoreFilePath && new File(keystoreFilePath).exists() && keystorePassword && releaseKeyAlias && releaseKeyPassword
+
 android {
     namespace 'com.floatsketch.app'
     compileSdk 36
@@ -10,13 +16,32 @@ android {
         applicationId 'com.floatsketch.app'
         minSdk 26
         targetSdk 36
-        versionCode 3
-        versionName '3.0'
+        versionCode 4
+        versionName '4.0'
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(keystoreFilePath)
+                storePassword keystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
-        release {
+        debug {
             minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

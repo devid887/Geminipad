@@ -6,11 +6,11 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Soft ambient ribbon halo inside 66dp adaptive safe zone -->
+    <!-- Subtle warm ambient ribbon halo inside 66dp safe zone -->
     <path
         android:fillColor="#00000000"
         android:pathData="M29,74C33,57 46,56 54,61C63,66 72,62 77,50"
-        android:strokeAlpha="0.26"
+        android:strokeAlpha="0.22"
         android:strokeLineCap="round"
         android:strokeWidth="10">
         <aapt:attr name="android:strokeColor">
@@ -21,19 +21,19 @@
                 android:startY="74"
                 android:type="linear">
                 <item
-                    android:color="#FF22D3EE"
+                    android:color="#FF84A98C"
                     android:offset="0" />
                 <item
-                    android:color="#FF6366F1"
-                    android:offset="0.52" />
+                    android:color="#FFD4A373"
+                    android:offset="0.55" />
                 <item
-                    android:color="#FFA855F7"
+                    android:color="#FFEDE9E0"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Bold sweeping luminous ink ribbon tapering smoothly -->
+    <!-- Calm sweeping matte ribbon (Sage -> Sand -> Warm Alabaster) -->
     <path android:pathData="M28,74C32,54 47,52 57,58C64,62 71,59 76,49C74,64 63,71 51,66C42,62 35,66 31,76Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -43,19 +43,19 @@
                 android:startY="76"
                 android:type="linear">
                 <item
-                    android:color="#FF22D3EE"
+                    android:color="#FF6B8F71"
                     android:offset="0" />
                 <item
-                    android:color="#FF6366F1"
-                    android:offset="0.5" />
+                    android:color="#FFD4A373"
+                    android:offset="0.55" />
                 <item
-                    android:color="#FFA855F7"
+                    android:color="#FFEDE9E0"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Sharp floating geometric stylus nib (main luminous body) -->
+    <!-- Minimal geometric stylus nib body (Warm Alabaster / Bone) -->
     <path android:pathData="M43,58L49,40L67,24C69.8,21.5 74.1,21.6 76.7,24.2C79.3,26.8 79.4,31.1 76.9,33.9L61,52Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -65,24 +65,24 @@
                 android:startY="58"
                 android:type="linear">
                 <item
-                    android:color="#FFF8FAFC"
+                    android:color="#FFF5F1E8"
                     android:offset="0" />
                 <item
-                    android:color="#FFE0E7FF"
-                    android:offset="0.52" />
+                    android:color="#FFE8E3D9"
+                    android:offset="0.55" />
                 <item
-                    android:color="#FFA5B4FC"
+                    android:color="#FFD6CFC2"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Secondary shadow facet giving crisp 3D geometric bevel -->
+    <!-- Soft graphite shadow facet for geometric bevel -->
     <path
-        android:fillColor="#446366F1"
+        android:fillColor="#3318181B"
         android:pathData="M43,58L61,52L76.9,33.9L70.5,27.5Z" />
 
-    <!-- Sharp glowing nib tip cone -->
+    <!-- Sharp nib tip cone in Warm Sand / Sage -->
     <path android:pathData="M40.5,60.5L45.8,47.5L53.5,55.2Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -92,41 +92,41 @@
                 android:startY="60"
                 android:type="linear">
                 <item
-                    android:color="#FF22D3EE"
+                    android:color="#FFD4A373"
                     android:offset="0" />
                 <item
-                    android:color="#FF6366F1"
+                    android:color="#FF84A98C"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Precision nib slit line -->
+    <!-- Precision nib slit -->
     <path
         android:fillColor="#00000000"
         android:pathData="M46.5,54.5L57.5,43.5"
         android:strokeLineCap="round"
-        android:strokeColor="#FF0F172A"
+        android:strokeColor="#FF18181B"
         android:strokeWidth="1.9" />
 
-    <!-- Tiny precision breather hole -->
+    <!-- Breather hole -->
     <path
-        android:fillColor="#FF22D3EE"
+        android:fillColor="#FFD4A373"
         android:pathData="M58.5,41A2.1,2.1 0 1,1 58.49,41Z" />
 
-    <!-- Crisp collar band near tail -->
+    <!-- Minimal collar band -->
     <path
         android:fillColor="#00000000"
         android:pathData="M62,31L71,40"
         android:strokeLineCap="round"
-        android:strokeColor="#FF6366F1"
-        android:strokeWidth="2.5" />
+        android:strokeColor="#FF84A98C"
+        android:strokeWidth="2.4" />
 
-    <!-- Luminous tip spark glow + crisp white core -->
+    <!-- Calm warm tip dot -->
     <path
-        android:fillColor="#6622D3EE"
+        android:fillColor="#55D4A373"
         android:pathData="M39.5,61.5A4.6,4.6 0 1,1 39.49,61.5Z" />
     <path
-        android:fillColor="#FFFFFFFF"
+        android:fillColor="#FFF5F1E8"
         android:pathData="M39.5,61.5A2.1,2.1 0 1,1 39.49,61.5Z" />
 </vector>

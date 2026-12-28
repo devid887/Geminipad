@@ -40,44 +40,46 @@ import java.util.EnumMap;
 import java.util.Map;
 
 /**
- * Premium OLED dark-glass studio dashboard for FloatSketch v3.0.
+ * Calm Matte Studio dashboard for FloatSketch v4.0 Release Candidate.
+ * Brand-independent, tapjacking-protected (setFilterTouchesWhenObscured),
+ * pure Java UI with zero XML layouts.
  */
 public class MainActivity extends Activity {
 
-    private static final int REQ_POST_NOTIFICATIONS = 302;
-    private static final String GEMINI_PACKAGE = "com.google.android.apps.bard";
+    private static final int REQ_POST_NOTIFICATIONS = 401;
 
-    private static final int BG_OLED = 0xFF080A0F;
-    private static final int CARD_BG = 0xFF111520;
-    private static final int CARD_BORDER = 0xFF1F2638;
-    private static final int SEGMENT_TRACK = 0xFF0B0E17;
-    private static final int TEXT_PRIMARY = 0xFFF8FAFC;
-    private static final int TEXT_MUTED = 0xFF8B95A8;
-    private static final int ACCENT_BLUE = 0xFF2563EB;
-    private static final int ACCENT_CYAN = 0xFF22D3EE;
-    private static final int BTN_DANGER = 0xFFE11D48;
-    private static final int STATUS_OK = 0xFF34D399;
-    private static final int STATUS_WARN = 0xFFFBBF24;
+    // Calm Matte Studio palette
+    private static final int BG_CHARCOAL = 0xFF0E0E10;
+    private static final int CARD_GRAPHITE = 0xFF17171A;
+    private static final int CARD_BORDER = 0xFF26262B;
+    private static final int STAGE_BG = 0xFF121215;
+    private static final int SEGMENT_TRACK = 0xFF111114;
+    private static final int TEXT_PRIMARY = 0xFFF2EFE9;
+    private static final int TEXT_SECONDARY = 0xFF8E8E98;
+    private static final int ALABASTER = 0xFFEDE9E0;
+    private static final int DARK_INK = 0xFF121214;
+    private static final int SAGE_MIST = 0xFF84A98C;
+    private static final int WARM_SAND = 0xFFD4A373;
+    private static final int TERRACOTTA = 0xFFC86D61;
+    private static final int TERRACOTTA_TEXT = 0xFFFAF8F5;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable refreshRunnable = this::refreshStatus;
 
     private BubblePrefs prefs;
 
-    // Preview views
     private BubbleView previewBubble;
     private TextView previewSpecPill;
 
-    // Controls & status
     private TextView primaryToggleBtn;
-    private TextView overlayChip;
+    private TextView overlayChipText;
     private View overlayChipDot;
-    private TextView notifChip;
+    private TextView notifChipText;
     private View notifChipDot;
 
-    // Studio controls
     private final Map<BubblePrefs.Style, TextView> styleButtons = new EnumMap<>(BubblePrefs.Style.class);
-    private final Map<BubblePrefs.CanvasMode, TextView> canvasModeButtons = new EnumMap<>(BubblePrefs.CanvasMode.class);
+    private final Map<BubblePrefs.BoardMode, LinearLayout> boardButtons = new EnumMap<>(BubblePrefs.BoardMode.class);
+    private final Map<BubblePrefs.BoardPattern, TextView> patternButtons = new EnumMap<>(BubblePrefs.BoardPattern.class);
     private View[] colorSwatches;
     private TextView colorNamePill;
     private TextView sizeReadoutPill;
@@ -95,7 +97,11 @@ public class MainActivity extends Activity {
         controller.setAppearanceLightStatusBars(false);
         controller.setAppearanceLightNavigationBars(false);
 
-        setContentView(buildContentView());
+        View rootView = buildContentView();
+        // Security hardening: prevent tapjacking overlays from obscuring controls
+        rootView.setFilterTouchesWhenObscured(true);
+        setContentView(rootView);
+
         refreshStudioUi();
         refreshStatus();
     }
@@ -129,7 +135,7 @@ public class MainActivity extends Activity {
 
     private View buildContentView() {
         ScrollView scrollView = new ScrollView(this);
-        scrollView.setBackgroundColor(BG_OLED);
+        scrollView.setBackgroundColor(BG_CHARCOAL);
         scrollView.setFillViewport(true);
         scrollView.setVerticalScrollBarEnabled(false);
 
@@ -150,7 +156,7 @@ public class MainActivity extends Activity {
             return insets;
         });
 
-        // Header
+        // Calm editorial header
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -163,111 +169,88 @@ public class MainActivity extends Activity {
         title.setTextColor(TEXT_PRIMARY);
         header.addView(title);
 
-        TextView verPill = new TextView(this);
-        verPill.setText("3.0");
-        verPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        verPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        verPill.setTextColor(ACCENT_CYAN);
-        verPill.setPadding(dp(8), dp(3), dp(8), dp(3));
-        verPill.setBackground(makeRect(0x1F22D3EE, dp(999), 0x4D22D3EE, dp(1)));
+        TextView versionPill = new TextView(this);
+        versionPill.setText("4.0 RC");
+        versionPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        versionPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        versionPill.setTextColor(TEXT_SECONDARY);
+        versionPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        versionPill.setBackground(makeRect(CARD_GRAPHITE, dp(999), CARD_BORDER, dp(1)));
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
         vp.setMarginStart(dp(10));
-        header.addView(verPill, vp);
+        header.addView(versionPill, vp);
         root.addView(header, matchWrap());
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Live screen annotation & floating sketch studio");
+        subtitle.setText("Quiet floating canvas & live screen annotation");
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        subtitle.setTextColor(TEXT_MUTED);
+        subtitle.setTextColor(TEXT_SECONDARY);
         LinearLayout.LayoutParams subLp = matchWrap();
         subLp.topMargin = dp(4);
         subLp.bottomMargin = dp(18);
         root.addView(subtitle, subLp);
 
-        // Hero Studio Preview Card
+        // Hero Preview Stage
         root.addView(buildPreviewCard(), cardLp(14));
 
-        // Bubble Appearance Card
+        // Bubble Appearance
         root.addView(buildAppearanceCard(), cardLp(14));
 
-        // Canvas Defaults Card
-        root.addView(buildCanvasDefaultsCard(), cardLp(14));
+        // Default Board & Pattern
+        root.addView(buildDefaultBoardCard(), cardLp(14));
 
-        // Permissions Card
+        // Permissions
         root.addView(buildPermissionsCard(), cardLp(18));
 
-        // Primary Action Pill (Start / Stop FloatSketch)
+        // Single full-width primary CTA
         primaryToggleBtn = new TextView(this);
         primaryToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         primaryToggleBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        primaryToggleBtn.setTextColor(0xFFFFFFFF);
         primaryToggleBtn.setGravity(Gravity.CENTER);
         primaryToggleBtn.setPadding(dp(20), dp(15), dp(20), dp(15));
         primaryToggleBtn.setClickable(true);
         primaryToggleBtn.setFocusable(true);
         primaryToggleBtn.setOnClickListener(v -> toggleOverlayService());
-        LinearLayout.LayoutParams primLp = matchWrap();
-        primLp.bottomMargin = dp(10);
-        root.addView(primaryToggleBtn, primLp);
-
-        // Secondary Open Gemini Pill
-        TextView geminiBtn = new TextView(this);
-        geminiBtn.setText("Open Gemini");
-        geminiBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        geminiBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        geminiBtn.setTextColor(0xFFE2E8F0);
-        geminiBtn.setGravity(Gravity.CENTER);
-        geminiBtn.setPadding(dp(18), dp(13), dp(18), dp(13));
-        geminiBtn.setBackground(makeRipple(CARD_BG, dp(999), CARD_BORDER, dp(1)));
-        geminiBtn.setClickable(true);
-        geminiBtn.setFocusable(true);
-        geminiBtn.setOnClickListener(v -> launchGemini());
-        root.addView(geminiBtn, matchWrap());
+        root.addView(primaryToggleBtn, matchWrap());
 
         scrollView.addView(root);
         return scrollView;
     }
 
     private View buildPreviewCard() {
-        LinearLayout card = makeGlassCard();
+        LinearLayout card = makeCard();
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView header = makeMicroHeader("STUDIO PREVIEW");
-        header.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(header);
+        TextView micro = makeMicroHeader("STUDIO PREVIEW");
+        micro.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(micro);
 
-        previewSpecPill = new TextView(this);
-        previewSpecPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        previewSpecPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        previewSpecPill.setTextColor(ACCENT_CYAN);
-        previewSpecPill.setPadding(dp(9), dp(3), dp(9), dp(3));
-        previewSpecPill.setBackground(makeRect(0x1F06B6D4, dp(999), 0x3322D3EE, dp(1)));
+        previewSpecPill = makeMonoValuePill();
         top.addView(previewSpecPill);
         card.addView(top, matchWrap());
 
         FrameLayout stage = new FrameLayout(this);
-        stage.setBackground(makeRect(0xFF0A0D16, dp(16), CARD_BORDER, dp(1)));
+        stage.setBackground(makeRect(STAGE_BG, dp(16), CARD_BORDER, dp(1)));
         LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(130)
+                dp(132)
         );
         stageLp.topMargin = dp(12);
         stage.setLayoutParams(stageLp);
 
-        DotGridBackdropView backdrop = new DotGridBackdropView(this);
+        WarmDotBackdropView backdrop = new WarmDotBackdropView(this);
         stage.addView(backdrop, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
 
         previewBubble = new BubbleView(this);
-        previewBubble.setPreviewMode(true);
         previewBubble.setDockedRight(true);
         previewBubble.setOnClickListener(v -> pulsePreviewDim());
         stage.addView(previewBubble, new FrameLayout.LayoutParams(
@@ -277,9 +260,9 @@ public class MainActivity extends Activity {
         ));
 
         TextView tapNote = new TextView(this);
-        tapNote.setText("Tap to test idle dim");
+        tapNote.setText("Tap bubble to preview idle dim");
         tapNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        tapNote.setTextColor(0xFF64748B);
+        tapNote.setTextColor(0xFF6B6B74);
         FrameLayout.LayoutParams noteLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -293,13 +276,12 @@ public class MainActivity extends Activity {
     }
 
     private View buildAppearanceCard() {
-        LinearLayout card = makeGlassCard();
+        LinearLayout card = makeCard();
         card.addView(makeMicroHeader("BUBBLE APPEARANCE"));
 
-        // Segmented style pills
+        // Segmented style control
         LinearLayout styleTrack = makeSegmentTrack(12);
-        BubblePrefs.Style[] styles = BubblePrefs.Style.values();
-        for (BubblePrefs.Style style : styles) {
+        for (BubblePrefs.Style style : BubblePrefs.Style.values()) {
             TextView pill = makeSegmentPill(style.label);
             pill.setOnClickListener(v -> {
                 prefs.setStyle(style);
@@ -310,7 +292,7 @@ public class MainActivity extends Activity {
         }
         card.addView(styleTrack, matchWrap());
 
-        // Color header + swatches
+        // 8-swatch color header + 2x4 balanced grid
         LinearLayout colorHeader = new LinearLayout(this);
         colorHeader.setOrientation(LinearLayout.HORIZONTAL);
         colorHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -319,39 +301,52 @@ public class MainActivity extends Activity {
         chLp.bottomMargin = dp(10);
         colorHeader.setLayoutParams(chLp);
 
-        TextView colorLabel = makeRowTitle("Preset Color");
-        colorHeader.addView(colorLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        colorNamePill = makeValuePill();
+        colorHeader.addView(makeRowTitle("Tone"),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        colorNamePill = makeMonoValuePill();
         colorHeader.addView(colorNamePill);
         card.addView(colorHeader);
 
-        LinearLayout swatchRow = new LinearLayout(this);
-        swatchRow.setOrientation(LinearLayout.HORIZONTAL);
-        swatchRow.setGravity(Gravity.CENTER_VERTICAL);
         colorSwatches = new View[BubblePrefs.COLOR_HEX_PRESETS.length];
-        for (int i = 0; i < BubblePrefs.COLOR_HEX_PRESETS.length; i++) {
-            final String hex = BubblePrefs.COLOR_HEX_PRESETS[i];
-            View sw = new View(this);
-            int size = dp(36);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(size, size);
-            if (i < BubblePrefs.COLOR_HEX_PRESETS.length - 1) {
-                slp.setMarginEnd(dp(11));
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams rlp = matchWrap();
+            if (r == 0) {
+                rlp.bottomMargin = dp(10);
             }
-            sw.setLayoutParams(slp);
-            sw.setContentDescription(BubblePrefs.COLOR_NAMES[i]);
-            sw.setOnClickListener(v -> {
-                prefs.setColorHex(hex);
-                onPrefsChanged();
-            });
-            colorSwatches[i] = sw;
-            swatchRow.addView(sw);
+            for (int c = 0; c < 4; c++) {
+                final int idx = r * 4 + c;
+                final String hex = BubblePrefs.COLOR_HEX_PRESETS[idx];
+
+                FrameLayout cell = new FrameLayout(this);
+                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(
+                        0,
+                        dp(42),
+                        1f
+                );
+                cell.setLayoutParams(cellLp);
+
+                View swatch = new View(this);
+                int size = dp(34);
+                swatch.setLayoutParams(new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+                swatch.setContentDescription(BubblePrefs.COLOR_NAMES[idx]);
+                swatch.setOnClickListener(v -> {
+                    prefs.setColorHex(hex);
+                    onPrefsChanged();
+                });
+
+                colorSwatches[idx] = swatch;
+                cell.addView(swatch);
+                row.addView(cell);
+            }
+            card.addView(row, rlp);
         }
-        card.addView(swatchRow, matchWrap());
 
         // Size slider
-        sizeReadoutPill = addSliderHeader(card, "Size", 18);
-        SeekBar sizeSeek = makeThinSeekBar(BubblePrefs.MAX_SIZE_DP - BubblePrefs.MIN_SIZE_DP);
+        sizeReadoutPill = addSliderHeader(card, "Size", 16);
+        SeekBar sizeSeek = makeCalmSeekBar(BubblePrefs.MAX_SIZE_DP - BubblePrefs.MIN_SIZE_DP);
         sizeSeek.setProgress(prefs.getSizeDp() - BubblePrefs.MIN_SIZE_DP);
         sizeSeek.setOnSeekBarChangeListener(new SimpleSeekBarListener() {
             @Override
@@ -366,7 +361,7 @@ public class MainActivity extends Activity {
 
         // Opacity slider
         alphaReadoutPill = addSliderHeader(card, "Opacity", 14);
-        SeekBar alphaSeek = makeThinSeekBar(BubblePrefs.MAX_ALPHA - BubblePrefs.MIN_ALPHA);
+        SeekBar alphaSeek = makeCalmSeekBar(BubblePrefs.MAX_ALPHA - BubblePrefs.MIN_ALPHA);
         alphaSeek.setProgress(prefs.getAlphaPercent() - BubblePrefs.MIN_ALPHA);
         alphaSeek.setOnSeekBarChangeListener(new SimpleSeekBarListener() {
             @Override
@@ -379,7 +374,7 @@ public class MainActivity extends Activity {
         });
         card.addView(alphaSeek, matchWrap());
 
-        // Auto-dim switch
+        // Auto-Dim switch
         LinearLayout dimRow = new LinearLayout(this);
         dimRow.setOrientation(LinearLayout.HORIZONTAL);
         dimRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -391,9 +386,9 @@ public class MainActivity extends Activity {
         dimText.setOrientation(LinearLayout.VERTICAL);
         dimText.addView(makeRowTitle("Auto-Dim when idle"));
         TextView dimSub = new TextView(this);
-        dimSub.setText("Fades to 40% after 3s so text stays readable");
+        dimSub.setText("Softens to 40% after 3s of inactivity");
         dimSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        dimSub.setTextColor(TEXT_MUTED);
+        dimSub.setTextColor(TEXT_SECONDARY);
         dimText.addView(dimSub);
         dimRow.addView(dimText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -401,11 +396,11 @@ public class MainActivity extends Activity {
         autoDimSwitch.setChecked(prefs.isAutoDim());
         autoDimSwitch.setThumbTintList(new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{0xFFFFFFFF, 0xFF94A3B8}
+                new int[]{ALABASTER, 0xFF7B7B85}
         ));
         autoDimSwitch.setTrackTintList(new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{ACCENT_BLUE, 0xFF252D40}
+                new int[]{SAGE_MIST, 0xFF28282E}
         ));
         autoDimSwitch.setOnCheckedChangeListener((buttonView, checked) -> {
             prefs.setAutoDim(checked);
@@ -417,35 +412,93 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private View buildCanvasDefaultsCard() {
-        LinearLayout card = makeGlassCard();
-        card.addView(makeMicroHeader("CANVAS DEFAULTS"));
+    private View buildDefaultBoardCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeMicroHeader("DEFAULT BOARD"));
 
-        LinearLayout track = makeSegmentTrack(12);
-        BubblePrefs.CanvasMode[] modes = BubblePrefs.CanvasMode.values();
-        for (BubblePrefs.CanvasMode mode : modes) {
-            TextView pill = makeSegmentPill(mode.label);
+        BubblePrefs.BoardMode[] modes = BubblePrefs.BoardMode.values();
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = matchWrap();
+            rlp.topMargin = (r == 0) ? dp(12) : dp(8);
+            for (int c = 0; c < 3; c++) {
+                final BubblePrefs.BoardMode mode = modes[r * 3 + c];
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.HORIZONTAL);
+                tile.setGravity(Gravity.CENTER_VERTICAL);
+                tile.setPadding(dp(9), dp(9), dp(9), dp(9));
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                );
+                if (c < 2) {
+                    tlp.setMarginEnd(dp(8));
+                }
+                tile.setLayoutParams(tlp);
+
+                View dot = new View(this);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(12), dp(12));
+                dlp.setMarginEnd(dp(7));
+                GradientDrawable dotBg = new GradientDrawable();
+                dotBg.setShape(GradientDrawable.OVAL);
+                if (mode == BubblePrefs.BoardMode.LIVE) {
+                    dotBg.setColor(0x00000000);
+                    dotBg.setStroke(dp(1), WARM_SAND);
+                } else {
+                    dotBg.setColor(mode.bgColor);
+                    dotBg.setStroke(dp(1), mode.isLight ? 0x5518181B : 0x55FFFFFF);
+                }
+                dot.setBackground(dotBg);
+                tile.addView(dot, dlp);
+
+                TextView lbl = new TextView(this);
+                lbl.setText(mode.label);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                lbl.setSingleLine(true);
+                tile.addView(lbl);
+
+                tile.setClickable(true);
+                tile.setFocusable(true);
+                tile.setOnClickListener(v -> {
+                    prefs.setDefaultBoardMode(mode);
+                    onPrefsChanged();
+                });
+
+                boardButtons.put(mode, tile);
+                row.addView(tile);
+            }
+            card.addView(row, rlp);
+        }
+
+        // Default pattern row
+        LinearLayout patternLabelRow = new LinearLayout(this);
+        patternLabelRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams plLp = matchWrap();
+        plLp.topMargin = dp(14);
+        plLp.bottomMargin = dp(8);
+        patternLabelRow.setLayoutParams(plLp);
+        patternLabelRow.addView(makeRowTitle("Board Pattern"));
+        card.addView(patternLabelRow);
+
+        LinearLayout patternTrack = makeSegmentTrack(0);
+        for (BubblePrefs.BoardPattern pattern : BubblePrefs.BoardPattern.values()) {
+            TextView pill = makeSegmentPill(pattern.label);
             pill.setOnClickListener(v -> {
-                prefs.setDefaultCanvasMode(mode);
+                prefs.setDefaultBoardPattern(pattern);
                 onPrefsChanged();
             });
-            canvasModeButtons.put(mode, pill);
-            track.addView(pill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            patternButtons.put(pattern, pill);
+            patternTrack.addView(pill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
-        card.addView(track, matchWrap());
+        card.addView(patternTrack, matchWrap());
 
-        TextView note = new TextView(this);
-        note.setText("Live mode captures the real screen behind your annotations on Copy or Share.");
-        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        note.setTextColor(TEXT_MUTED);
-        LinearLayout.LayoutParams nl = matchWrap();
-        nl.topMargin = dp(10);
-        card.addView(note, nl);
         return card;
     }
 
     private View buildPermissionsCard() {
-        LinearLayout card = makeGlassCard();
+        LinearLayout card = makeCard();
         card.addView(makeMicroHeader("PERMISSIONS"));
 
         LinearLayout row = new LinearLayout(this);
@@ -454,31 +507,30 @@ public class MainActivity extends Activity {
         rl.topMargin = dp(12);
         row.setLayoutParams(rl);
 
-        LinearLayout overlayHolder = makePermissionChipHolder(v -> requestOverlayPermission());
+        LinearLayout overlayHolder = makePermissionChip(v -> requestOverlayPermission());
         overlayChipDot = overlayHolder.getChildAt(0);
-        overlayChip = (TextView) overlayHolder.getChildAt(1);
+        overlayChipText = (TextView) overlayHolder.getChildAt(1);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         olp.setMarginEnd(dp(8));
         row.addView(overlayHolder, olp);
 
-        LinearLayout notifHolder = makePermissionChipHolder(v -> requestNotificationPermission());
+        LinearLayout notifHolder = makePermissionChip(v -> requestNotificationPermission());
         notifChipDot = notifHolder.getChildAt(0);
-        notifChip = (TextView) notifHolder.getChildAt(1);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        row.addView(notifHolder, nlp);
+        notifChipText = (TextView) notifHolder.getChildAt(1);
+        row.addView(notifHolder, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         card.addView(row);
         return card;
     }
 
-    private LinearLayout makePermissionChipHolder(View.OnClickListener clickListener) {
+    private LinearLayout makePermissionChip(View.OnClickListener listener) {
         LinearLayout chip = new LinearLayout(this);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(12), dp(11), dp(12), dp(11));
         chip.setClickable(true);
         chip.setFocusable(true);
-        chip.setOnClickListener(clickListener);
+        chip.setOnClickListener(listener);
 
         View dot = new View(this);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
@@ -536,9 +588,24 @@ public class MainActivity extends Activity {
             styleSegmentPill(e.getValue(), e.getKey() == activeStyle);
         }
 
-        BubblePrefs.CanvasMode activeMode = prefs.getDefaultCanvasMode();
-        for (Map.Entry<BubblePrefs.CanvasMode, TextView> e : canvasModeButtons.entrySet()) {
-            styleSegmentPill(e.getValue(), e.getKey() == activeMode);
+        BubblePrefs.BoardMode activeBoard = prefs.getDefaultBoardMode();
+        for (Map.Entry<BubblePrefs.BoardMode, LinearLayout> e : boardButtons.entrySet()) {
+            boolean active = (e.getKey() == activeBoard);
+            LinearLayout tile = e.getValue();
+            tile.setBackground(makeRipple(
+                    active ? ALABASTER : SEGMENT_TRACK,
+                    dp(12),
+                    active ? ALABASTER : CARD_BORDER,
+                    dp(1)
+            ));
+            TextView lbl = (TextView) tile.getChildAt(1);
+            lbl.setTextColor(active ? DARK_INK : TEXT_SECONDARY);
+            lbl.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+        }
+
+        BubblePrefs.BoardPattern activePattern = prefs.getDefaultBoardPattern();
+        for (Map.Entry<BubblePrefs.BoardPattern, TextView> e : patternButtons.entrySet()) {
+            styleSegmentPill(e.getValue(), e.getKey() == activePattern);
         }
 
         String activeHex = prefs.getColorHex();
@@ -550,7 +617,7 @@ public class MainActivity extends Activity {
                 GradientDrawable gd = new GradientDrawable();
                 gd.setShape(GradientDrawable.OVAL);
                 gd.setColor(color);
-                gd.setStroke(selected ? dp(3) : dp(1), selected ? ACCENT_CYAN : 0x44FFFFFF);
+                gd.setStroke(selected ? dp(3) : dp(1), selected ? ALABASTER : 0x3AFFFFFF);
                 colorSwatches[i].setBackground(gd);
                 colorSwatches[i].setScaleX(selected ? 1.14f : 1f);
                 colorSwatches[i].setScaleY(selected ? 1.14f : 1f);
@@ -573,48 +640,50 @@ public class MainActivity extends Activity {
     private void refreshStatus() {
         boolean hasOverlay = Settings.canDrawOverlays(this);
         stylePermissionChip(
-                (LinearLayout) overlayChip.getParent(),
+                (LinearLayout) overlayChipText.getParent(),
                 overlayChipDot,
-                overlayChip,
+                overlayChipText,
                 hasOverlay ? "Overlay Ready" : "Grant Overlay",
                 hasOverlay
         );
 
         boolean hasNotif = hasNotificationPermission();
         stylePermissionChip(
-                (LinearLayout) notifChip.getParent(),
+                (LinearLayout) notifChipText.getParent(),
                 notifChipDot,
-                notifChip,
+                notifChipText,
                 hasNotif ? "Alerts Ready" : "Allow Alerts",
                 hasNotif
         );
 
         boolean active = OverlayService.isRunning();
         if (primaryToggleBtn != null) {
-            primaryToggleBtn.setText(active ? "Stop FloatSketch" : "Start FloatSketch");
-            primaryToggleBtn.setBackground(makeRipple(
-                    active ? BTN_DANGER : ACCENT_BLUE,
-                    dp(999),
-                    active ? 0x66FDA4AF : 0x6660A5FA,
-                    dp(1)
-            ));
+            if (active) {
+                primaryToggleBtn.setText("Stop FloatSketch");
+                primaryToggleBtn.setTextColor(TERRACOTTA_TEXT);
+                primaryToggleBtn.setBackground(makeRipple(TERRACOTTA, dp(999), 0x44FFFFFF, dp(1)));
+            } else {
+                primaryToggleBtn.setText("Start FloatSketch");
+                primaryToggleBtn.setTextColor(DARK_INK);
+                primaryToggleBtn.setBackground(makeRipple(ALABASTER, dp(999), 0, 0));
+            }
         }
     }
 
     private void stylePermissionChip(LinearLayout chip, View dot, TextView text,
                                      String label, boolean granted) {
-        int color = granted ? STATUS_OK : STATUS_WARN;
-        int bg = (color & 0x00FFFFFF) | 0x1A000000;
-        int border = (color & 0x00FFFFFF) | 0x44000000;
+        int accent = granted ? SAGE_MIST : WARM_SAND;
+        int bg = granted ? 0x1A84A98C : 0x14D4A373;
+        int border = granted ? 0x5584A98C : 0x88D4A373;
         chip.setBackground(makeRipple(bg, dp(999), border, dp(1)));
 
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(color);
+        dotBg.setColor(accent);
         dot.setBackground(dotBg);
 
         text.setText(label);
-        text.setTextColor(color);
+        text.setTextColor(granted ? SAGE_MIST : WARM_SAND);
     }
 
     private boolean hasNotificationPermission() {
@@ -672,21 +741,11 @@ public class MainActivity extends Activity {
         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFICATIONS);
     }
 
-    private void launchGemini() {
-        Intent launchIntent = getPackageManager().getLaunchIntentForPackage(GEMINI_PACKAGE);
-        if (launchIntent != null) {
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(launchIntent);
-        } else {
-            Toast.makeText(this, "Gemini app is not installed", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private LinearLayout makeGlassCard() {
+    private LinearLayout makeCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(15), dp(16), dp(16));
-        card.setBackground(makeRect(CARD_BG, dp(20), CARD_BORDER, dp(1)));
+        card.setBackground(makeRect(CARD_GRAPHITE, dp(22), CARD_BORDER, dp(1)));
         return card;
     }
 
@@ -696,7 +755,7 @@ public class MainActivity extends Activity {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         tv.setLetterSpacing(0.12f);
-        tv.setTextColor(TEXT_MUTED);
+        tv.setTextColor(TEXT_SECONDARY);
         return tv;
     }
 
@@ -709,13 +768,13 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    private TextView makeValuePill() {
+    private TextView makeMonoValuePill() {
         TextView tv = new TextView(this);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        tv.setTextColor(ACCENT_CYAN);
+        tv.setTextColor(TEXT_PRIMARY);
         tv.setPadding(dp(9), dp(3), dp(9), dp(3));
-        tv.setBackground(makeRect(0x1F06B6D4, dp(999), 0x3322D3EE, dp(1)));
+        tv.setBackground(makeRect(0xFF232328, dp(999), CARD_BORDER, dp(1)));
         return tv;
     }
 
@@ -729,18 +788,18 @@ public class MainActivity extends Activity {
         row.setLayoutParams(lp);
 
         row.addView(makeRowTitle(title), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView pill = makeValuePill();
+        TextView pill = makeMonoValuePill();
         row.addView(pill);
         parent.addView(row);
         return pill;
     }
 
-    private SeekBar makeThinSeekBar(int max) {
+    private SeekBar makeCalmSeekBar(int max) {
         SeekBar sb = new SeekBar(this);
         sb.setMax(max);
-        sb.setProgressTintList(ColorStateList.valueOf(ACCENT_BLUE));
-        sb.setThumbTintList(ColorStateList.valueOf(0xFFF8FAFC));
-        sb.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF252D40));
+        sb.setProgressTintList(ColorStateList.valueOf(WARM_SAND));
+        sb.setThumbTintList(ColorStateList.valueOf(ALABASTER));
+        sb.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF28282E));
         sb.setPadding(dp(2), dp(6), dp(2), dp(6));
         return sb;
     }
@@ -769,15 +828,15 @@ public class MainActivity extends Activity {
     }
 
     private void styleSegmentPill(TextView pill, boolean active) {
-        pill.setTextColor(active ? 0xFFFFFFFF : TEXT_MUTED);
+        pill.setTextColor(active ? DARK_INK : TEXT_SECONDARY);
         pill.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
-        pill.setBackground(active ? makeRect(ACCENT_BLUE, dp(999), 0x55FFFFFF, dp(1)) : null);
+        pill.setBackground(active ? makeRect(ALABASTER, dp(999), 0, 0) : null);
     }
 
     private RippleDrawable makeRipple(int fill, float radiusPx, int stroke, int strokeW) {
         GradientDrawable content = makeRect(fill, radiusPx, stroke, strokeW);
         GradientDrawable mask = makeRect(0xFFFFFFFF, radiusPx, 0, 0);
-        return new RippleDrawable(ColorStateList.valueOf(0x2EFFFFFF), content, mask);
+        return new RippleDrawable(ColorStateList.valueOf(0x22FFFFFF), content, mask);
     }
 
     private GradientDrawable makeRect(int fill, float radiusPx, int stroke, int strokeW) {
@@ -813,17 +872,17 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Subtle dot-grid backdrop rendered inside the Studio Preview hero card.
+     * Subtle warm dot-grid backdrop inside the Studio Preview hero stage.
      */
-    private static final class DotGridBackdropView extends View {
+    private static final class WarmDotBackdropView extends View {
         private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float spacingPx;
         private final float radiusPx;
 
-        DotGridBackdropView(Context context) {
+        WarmDotBackdropView(Context context) {
             super(context);
             dotPaint.setStyle(Paint.Style.FILL);
-            dotPaint.setColor(0xFF253048);
+            dotPaint.setColor(0xFF2B2A2E);
             spacingPx = TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_DIP, 18f, context.getResources().getDisplayMetrics());
             radiusPx = TypedValue.applyDimension(

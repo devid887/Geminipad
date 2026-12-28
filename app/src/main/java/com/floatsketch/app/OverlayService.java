@@ -44,6 +44,7 @@ import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -53,10 +54,10 @@ import java.util.EnumMap;
 import java.util.Map;
 
 /**
- * Foreground specialUse service hosting the FloatSketch v3 glass floating bubble,
- * drag-to-dismiss target, notification Draw/Stop actions, sleek frosted obsidian
- * icon pill dock with floating Shapes & Style popovers, and real MediaProjection
- * background screenshot compositing in Live (TRANSPARENT) mode.
+ * Foreground specialUse service hosting the FloatSketch v4 calm matte floating bubble,
+ * drag-to-dismiss target, notification Draw/Stop actions, Warm Matte Charcoal dock
+ * with Shapes, Boards (6 boards + 4 patterns + zoom), and Style (10 inks + 4 weights)
+ * popovers, and status-bar-cropped Live screenshot compositing.
  */
 public class OverlayService extends Service {
 
@@ -66,20 +67,22 @@ public class OverlayService extends Service {
 
     private static final String CHANNEL_ID = "floatsketch_overlay_channel";
     private static final int NOTIFICATION_ID = 2001;
-    private static final String SKETCHES_DIR = "sketches";
 
     private static final long AUTO_DIM_DELAY_MS = 3000L;
     private static final float AUTO_DIM_TARGET_ALPHA = 0.40f;
     private static final long HIDE_UI_DURATION_MS = 4000L;
 
-    private static final int COLOR_DOCK_BG = 0xEB0D1017;
-    private static final int COLOR_POPOVER_BG = 0xF20D1017;
-    private static final int COLOR_GLASS_RIM = 0x29FFFFFF;
-    private static final int COLOR_SEGMENT_BG = 0xFF1A2030;
-    private static final int COLOR_ACCENT_BLUE = 0xFF2563EB;
-    private static final int COLOR_ACCENT_CYAN = 0xFF06B6D4;
-    private static final int COLOR_TEXT_PRIMARY = 0xFFF8FAFC;
-    private static final int COLOR_TEXT_MUTED = 0xFF94A3B8;
+    // Calm Matte Studio palette
+    private static final int COLOR_DOCK_BG = 0xEB141417;
+    private static final int COLOR_POPOVER_BG = 0xF5141417;
+    private static final int COLOR_BORDER = 0xFF2B2B32;
+    private static final int COLOR_SURFACE_SUB = 0xFF1F1F24;
+    private static final int COLOR_ALABASTER = 0xFFEDE9E0;
+    private static final int COLOR_DARK_TEXT = 0xFF121214;
+    private static final int COLOR_OFF_WHITE = 0xFFF2EFE9;
+    private static final int COLOR_MUTED_ASH = 0xFF8E8E98;
+    private static final int COLOR_SAND = 0xFFD4A373;
+    private static final int COLOR_TERRACOTTA = 0xFFC86D61;
 
     private static volatile boolean running = false;
 
@@ -109,40 +112,44 @@ public class OverlayService extends Service {
     private WindowManager.LayoutParams overlayParams;
     private boolean overlayAdded = false;
     private SketchView sketchView;
+    private TextView zoomPill;
 
-    // Sleek obsidian pill dock & popovers
+    // Dock & popovers
     private LinearLayout dockContainer;
     private LinearLayout dockPill;
     private LinearLayout shapesPopover;
+    private LinearLayout boardsPopover;
     private LinearLayout stylePopover;
     private boolean dockAtTop = true;
     private boolean uiTempHidden = false;
     private Insets safeInsets = Insets.NONE;
+    private int statusBarHeightPx = 0;
 
-    // Dock icon buttons
-    private IconGlyphView moveBtn;
+    // Dock buttons
     private IconGlyphView penBtn;
+    private IconGlyphView highlighterBtn;
     private IconGlyphView shapesBtn;
     private IconGlyphView eraserBtn;
+    private IconGlyphView boardsBtn;
     private StyleDotView styleDotBtn;
     private IconGlyphView undoBtn;
     private IconGlyphView redoBtn;
-    private IconGlyphView trashBtn;
-    private IconGlyphView copyBtn;
-    private IconGlyphView shareBtn;
-    private IconGlyphView hideBtn;
 
-    // Shapes popover buttons
+    // Shapes popover
     private final Map<SketchView.Tool, IconGlyphView> shapeToolButtons = new EnumMap<>(SketchView.Tool.class);
     private SketchView.Tool lastShapeTool = SketchView.Tool.ARROW;
 
-    // Style popover controls
+    // Boards popover
+    private final Map<BubblePrefs.BoardMode, LinearLayout> boardCards = new EnumMap<>(BubblePrefs.BoardMode.class);
+    private final Map<BubblePrefs.BoardPattern, TextView> patternPills = new EnumMap<>(BubblePrefs.BoardPattern.class);
+    private LinearLayout patternRow;
+    private LinearLayout zoomRow;
+    private TextView popoverZoomLabel;
+
+    // Style popover
     private View[] swatchViews;
-    private View[] thicknessButtons;
-    private final Map<BubblePrefs.CanvasMode, TextView> modeButtons = new EnumMap<>(BubblePrefs.CanvasMode.class);
-    private IconGlyphView gridBtn;
+    private View[] weightChips;
     private IconGlyphView hideUiBtn;
-    private IconGlyphView powerBtn;
 
     private final BroadcastReceiver prefsReceiver = new BroadcastReceiver() {
         @Override
@@ -241,6 +248,8 @@ public class OverlayService extends Service {
         overlayAdded = false;
         removeViewSafely(bubbleView, bubbleAdded);
         bubbleAdded = false;
+        // Privacy guarantee: wipe temporary cached PNGs when service shuts down
+        ScreenCaptureService.purgeAllCachedSketches(this);
         super.onDestroy();
     }
 
@@ -254,7 +263,7 @@ public class OverlayService extends Service {
                 "FloatSketch Overlay",
                 NotificationManager.IMPORTANCE_LOW
         );
-        channel.setDescription("Keeps the floating FloatSketch bubble active with Draw and Stop actions");
+        channel.setDescription("Keeps the floating FloatSketch bubble active with Draw and Stop controls");
         channel.setShowBadge(false);
         nm.createNotificationChannel(channel);
     }
@@ -290,7 +299,7 @@ public class OverlayService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("FloatSketch Active")
-                .setContentText("Tap bubble to sketch • Use actions below")
+                .setContentText("Tap bubble to sketch")
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setContentIntent(openPending)
@@ -386,7 +395,9 @@ public class OverlayService extends Service {
         }
 
         if (sketchView != null && !overlayAdded && !sketchView.hasStrokes()) {
-            sketchView.setCanvasMode(prefs.getDefaultCanvasMode());
+            sketchView.setBoardMode(prefs.getDefaultBoardMode());
+            sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
+            refreshBoardsPopoverUi();
             refreshStylePopoverUi();
         }
     }
@@ -474,7 +485,7 @@ public class OverlayService extends Service {
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         v.animate().scaleX(1f).scaleY(1f).setDuration(170)
-                                .setInterpolator(new OvershootInterpolator(1.3f)).start();
+                                .setInterpolator(new OvershootInterpolator(1.2f)).start();
                         if (isDragging) {
                             boolean shouldStop = overDismissZone
                                     && event.getActionMasked() == MotionEvent.ACTION_UP;
@@ -514,7 +525,7 @@ public class OverlayService extends Service {
             dismissPill.setText("✕  Drop here to stop");
             dismissPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             dismissPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            dismissPill.setTextColor(0xFFFFFFFF);
+            dismissPill.setTextColor(0xFFFAF8F5);
             dismissPill.setGravity(Gravity.CENTER);
             dismissPill.setSingleLine(true);
             dismissPill.setElevation(dp(10));
@@ -570,10 +581,10 @@ public class OverlayService extends Service {
             overDismissZone = inside;
             styleDismissPill(inside);
             dismissPill.animate()
-                    .scaleX(inside ? 1.12f : 1.0f)
-                    .scaleY(inside ? 1.12f : 1.0f)
+                    .scaleX(inside ? 1.10f : 1.0f)
+                    .scaleY(inside ? 1.10f : 1.0f)
                     .setDuration(130)
-                    .setInterpolator(new OvershootInterpolator(1.2f))
+                    .setInterpolator(new OvershootInterpolator(1.1f))
                     .start();
             if (inside) {
                 bubbleView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -586,9 +597,9 @@ public class OverlayService extends Service {
             return;
         }
         dismissPill.setBackground(makeRoundedBg(
-                active ? 0xFFE11D48 : 0xCC7F1D1D,
+                active ? COLOR_TERRACOTTA : 0xD9592E29,
                 dp(999),
-                active ? 0xFFFFFFFF : 0x88FDA4AF,
+                active ? 0xFFFAF8F5 : 0x88E5B8B2,
                 active ? dp(2) : dp(1)
         ));
     }
@@ -617,7 +628,7 @@ public class OverlayService extends Service {
         int targetX = computeDockX(screen.width(), bw, rightSide);
         snapAnimator = ValueAnimator.ofInt(startX, targetX);
         snapAnimator.setDuration(240);
-        snapAnimator.setInterpolator(new OvershootInterpolator(0.95f));
+        snapAnimator.setInterpolator(new OvershootInterpolator(0.9f));
         snapAnimator.addUpdateListener(animation -> {
             if (!bubbleAdded || bubbleView == null || bubbleParams == null) {
                 return;
@@ -647,7 +658,9 @@ public class OverlayService extends Service {
         if (overlayRoot == null) {
             buildOverlayUi();
         } else if (!sketchView.hasStrokes()) {
-            sketchView.setCanvasMode(prefs.getDefaultCanvasMode());
+            sketchView.setBoardMode(prefs.getDefaultBoardMode());
+            sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
+            refreshBoardsPopoverUi();
             refreshStylePopoverUi();
         }
 
@@ -724,27 +737,45 @@ public class OverlayService extends Service {
         overlayRoot.setFocusableInTouchMode(true);
 
         sketchView = new SketchView(this);
-        sketchView.setCanvasMode(prefs.getDefaultCanvasMode());
+        sketchView.setBoardMode(prefs.getDefaultBoardMode());
+        sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
         sketchView.setOnHistoryChangeListener(this::updateHistoryButtons);
+        sketchView.setOnTransformChangeListener(this::onTransformChanged);
         overlayRoot.addView(sketchView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
 
-        // Floating container holding the Obsidian Pill Dock + popovers
+        // Compact frosted zoom reset pill shown when zoomed or panned on non-Live boards
+        zoomPill = new TextView(this);
+        zoomPill.setText("100%");
+        zoomPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        zoomPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        zoomPill.setTextColor(COLOR_OFF_WHITE);
+        zoomPill.setBackground(makeRoundedBg(COLOR_DOCK_BG, dp(999), COLOR_BORDER, dp(1)));
+        zoomPill.setPadding(dp(12), dp(6), dp(12), dp(6));
+        zoomPill.setElevation(dp(8));
+        zoomPill.setVisibility(View.GONE);
+        zoomPill.setOnClickListener(v -> sketchView.resetView());
+        overlayRoot.addView(zoomPill);
+
+        // Floating container holding the matte dock + popovers
         dockContainer = new LinearLayout(this);
         dockContainer.setOrientation(LinearLayout.VERTICAL);
         dockContainer.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        dockPill = buildObsidianDock();
+        dockPill = buildMatteDock();
         shapesPopover = buildShapesPopover();
+        boardsPopover = buildBoardsPopover();
         stylePopover = buildStylePopover();
 
         shapesPopover.setVisibility(View.GONE);
+        boardsPopover.setVisibility(View.GONE);
         stylePopover.setVisibility(View.GONE);
 
         dockContainer.addView(dockPill);
         dockContainer.addView(shapesPopover, popoverLayoutParams());
+        dockContainer.addView(boardsPopover, popoverLayoutParams());
         dockContainer.addView(stylePopover, popoverLayoutParams());
 
         overlayRoot.addView(dockContainer, new FrameLayout.LayoutParams(
@@ -754,6 +785,8 @@ public class OverlayService extends Service {
         ));
 
         ViewCompat.setOnApplyWindowInsetsListener(overlayRoot, (v, insets) -> {
+            Insets statusBars = insets.getInsets(WindowInsetsCompat.Type.statusBars());
+            statusBarHeightPx = statusBars.top;
             safeInsets = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
             );
@@ -762,15 +795,16 @@ public class OverlayService extends Service {
         });
 
         refreshToolState(SketchView.Tool.PEN);
+        refreshBoardsPopoverUi();
         refreshStylePopoverUi();
         updateHistoryButtons(sketchView.canUndo(), sketchView.canRedo());
     }
 
-    private LinearLayout buildObsidianDock() {
+    private LinearLayout buildMatteDock() {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setBackground(makeRoundedBg(COLOR_DOCK_BG, dp(28), COLOR_GLASS_RIM, dp(1)));
+        pill.setBackground(makeRoundedBg(COLOR_DOCK_BG, dp(26), COLOR_BORDER, dp(1)));
         pill.setElevation(dp(14));
         pill.setPadding(dp(7), dp(5), dp(7), dp(5));
 
@@ -781,7 +815,7 @@ public class OverlayService extends Service {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        moveBtn = makeGlyph(IconGlyphView.Glyph.MOVE, "Move dock top or bottom", 36);
+        IconGlyphView moveBtn = makeGlyph(IconGlyphView.Glyph.MOVE, "Move dock top or bottom", 34);
         moveBtn.setOnClickListener(v -> {
             dockAtTop = !dockAtTop;
             applyDockPlacement();
@@ -790,58 +824,69 @@ public class OverlayService extends Service {
 
         row.addView(makeHairlineDivider());
 
-        penBtn = makeGlyph(IconGlyphView.Glyph.PEN, "Pen tool", 36);
+        penBtn = makeGlyph(IconGlyphView.Glyph.PEN, "Pen", 34);
         penBtn.setOnClickListener(v -> {
             closePopovers();
             selectTool(SketchView.Tool.PEN);
         });
         row.addView(penBtn, glyphParams(2));
 
-        shapesBtn = makeGlyph(glyphForTool(lastShapeTool), "Shape tools", 36);
-        shapesBtn.setAccentColor(IconGlyphView.ACCENT_CYAN);
+        highlighterBtn = makeGlyph(IconGlyphView.Glyph.HIGHLIGHTER, "Highlighter", 34);
+        highlighterBtn.setOnClickListener(v -> {
+            closePopovers();
+            selectTool(SketchView.Tool.HIGHLIGHTER);
+        });
+        row.addView(highlighterBtn, glyphParams(2));
+
+        shapesBtn = makeGlyph(glyphForTool(lastShapeTool), "Shape tools", 34);
         shapesBtn.setOnClickListener(v -> togglePopover(shapesPopover));
         row.addView(shapesBtn, glyphParams(2));
 
-        eraserBtn = makeGlyph(IconGlyphView.Glyph.ERASER, "Eraser tool", 36);
+        eraserBtn = makeGlyph(IconGlyphView.Glyph.ERASER, "Eraser", 34);
         eraserBtn.setOnClickListener(v -> {
             closePopovers();
             selectTool(SketchView.Tool.ERASER);
         });
         row.addView(eraserBtn, glyphParams(2));
 
+        boardsBtn = makeGlyph(IconGlyphView.Glyph.BOARDS, "Boards and patterns", 34);
+        boardsBtn.setOnClickListener(v -> togglePopover(boardsPopover));
+        row.addView(boardsBtn, glyphParams(2));
+
         styleDotBtn = new StyleDotView(this);
         styleDotBtn.setOnClickListener(v -> togglePopover(stylePopover));
-        row.addView(styleDotBtn, glyphParams(3));
+        row.addView(styleDotBtn, glyphParams(2));
 
         row.addView(makeHairlineDivider());
 
-        undoBtn = makeGlyph(IconGlyphView.Glyph.UNDO, "Undo", 34);
+        undoBtn = makeGlyph(IconGlyphView.Glyph.UNDO, "Undo", 32);
         undoBtn.setOnClickListener(v -> sketchView.undo());
         row.addView(undoBtn, glyphParams(1));
 
-        redoBtn = makeGlyph(IconGlyphView.Glyph.REDO, "Redo", 34);
+        redoBtn = makeGlyph(IconGlyphView.Glyph.REDO, "Redo", 32);
         redoBtn.setOnClickListener(v -> sketchView.redo());
         row.addView(redoBtn, glyphParams(1));
 
-        trashBtn = makeGlyph(IconGlyphView.Glyph.TRASH, "Clear canvas", 34);
+        IconGlyphView trashBtn = makeGlyph(IconGlyphView.Glyph.TRASH, "Clear canvas", 32);
         trashBtn.setOnClickListener(v -> sketchView.clearCanvas());
         row.addView(trashBtn, glyphParams(2));
 
         row.addView(makeHairlineDivider());
 
-        copyBtn = makeGlyph(IconGlyphView.Glyph.COPY, "Copy PNG to clipboard", 36);
+        IconGlyphView copyBtn = makeGlyph(IconGlyphView.Glyph.COPY, "Copy PNG to clipboard", 34);
         copyBtn.setPrimaryPill(true);
-        copyBtn.setAccentColor(COLOR_ACCENT_BLUE);
-        copyBtn.setPillCornerDp(18f);
+        copyBtn.setAccentColor(COLOR_ALABASTER);
+        copyBtn.setActiveIconColor(COLOR_DARK_TEXT);
+        copyBtn.setPillCornerDp(17f);
         copyBtn.setOnClickListener(v -> handleExportAction(false));
-        row.addView(copyBtn, glyphParams(3));
+        row.addView(copyBtn, glyphParams(2));
 
-        shareBtn = makeGlyph(IconGlyphView.Glyph.SHARE, "Share PNG", 36);
+        IconGlyphView shareBtn = makeGlyph(IconGlyphView.Glyph.SHARE, "Share PNG", 34);
         shareBtn.setOnClickListener(v -> handleExportAction(true));
-        row.addView(shareBtn, glyphParams(2));
+        row.addView(shareBtn, glyphParams(1));
 
-        hideBtn = makeGlyph(IconGlyphView.Glyph.HIDE, "Hide to bubble (long-press to stop)", 34);
-        hideBtn.setIdleIconColor(0xFFCBD5E1);
+        IconGlyphView hideBtn = makeGlyph(IconGlyphView.Glyph.HIDE, "Hide to bubble (long-press to stop)", 32);
+        hideBtn.setIdleIconColor(COLOR_MUTED_ASH);
         hideBtn.setOnClickListener(v -> hideOverlay(true));
         hideBtn.setOnLongClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -859,7 +904,7 @@ public class OverlayService extends Service {
         LinearLayout pop = new LinearLayout(this);
         pop.setOrientation(LinearLayout.HORIZONTAL);
         pop.setGravity(Gravity.CENTER_VERTICAL);
-        pop.setBackground(makeRoundedBg(COLOR_POPOVER_BG, dp(20), COLOR_GLASS_RIM, dp(1)));
+        pop.setBackground(makeRoundedBg(COLOR_POPOVER_BG, dp(20), COLOR_BORDER, dp(1)));
         pop.setElevation(dp(16));
         pop.setPadding(dp(8), dp(6), dp(8), dp(6));
 
@@ -874,7 +919,6 @@ public class OverlayService extends Service {
     private void addShapeChoice(LinearLayout parent, SketchView.Tool tool,
                                 IconGlyphView.Glyph glyph, String desc) {
         IconGlyphView btn = makeGlyph(glyph, desc, 38);
-        btn.setAccentColor(IconGlyphView.ACCENT_CYAN);
         btn.setOnClickListener(v -> {
             lastShapeTool = tool;
             selectTool(tool);
@@ -884,141 +928,238 @@ public class OverlayService extends Service {
         parent.addView(btn, glyphParams(tool == SketchView.Tool.BOX ? 0 : 4));
     }
 
-    private LinearLayout buildStylePopover() {
+    private LinearLayout buildBoardsPopover() {
         LinearLayout pop = new LinearLayout(this);
         pop.setOrientation(LinearLayout.VERTICAL);
-        pop.setBackground(makeRoundedBg(COLOR_POPOVER_BG, dp(22), COLOR_GLASS_RIM, dp(1)));
+        pop.setBackground(makeRoundedBg(COLOR_POPOVER_BG, dp(22), COLOR_BORDER, dp(1)));
         pop.setElevation(dp(16));
-        pop.setPadding(dp(12), dp(10), dp(12), dp(10));
+        pop.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-        // Row 1: 6 curated ink swatches
-        LinearLayout swatchRow = new LinearLayout(this);
-        swatchRow.setOrientation(LinearLayout.HORIZONTAL);
-        swatchRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        swatchViews = new View[SketchView.INK_SWATCH_COUNT];
-        for (int i = 0; i < SketchView.INK_SWATCH_COUNT; i++) {
-            final int index = i;
-            View swatch = new View(this);
-            int size = dp(28);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(size, size);
-            if (i < SketchView.INK_SWATCH_COUNT - 1) {
-                slp.setMarginEnd(dp(10));
+        // 2x3 visual board swatch grid
+        BubblePrefs.BoardMode[] modes = BubblePrefs.BoardMode.values();
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            if (r == 0) {
+                rlp.bottomMargin = dp(8);
             }
-            swatch.setLayoutParams(slp);
-            swatch.setOnClickListener(v -> {
-                sketchView.setSelectedSwatchIndex(index);
-                if (sketchView.getTool() == SketchView.Tool.ERASER) {
-                    selectTool(SketchView.Tool.PEN);
+            for (int c = 0; c < 3; c++) {
+                final BubblePrefs.BoardMode mode = modes[r * 3 + c];
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setGravity(Gravity.CENTER_HORIZONTAL);
+                card.setPadding(dp(6), dp(6), dp(6), dp(5));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(78), LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (c < 2) {
+                    clp.setMarginEnd(dp(6));
                 }
-                refreshStylePopoverUi();
-            });
-            swatchViews[i] = swatch;
-            swatchRow.addView(swatch);
-        }
-        pop.addView(swatchRow);
+                card.setLayoutParams(clp);
 
-        // Row 2: Thickness selector dots (S / M / L) + Grid + Hide UI 4s + Stop
-        LinearLayout controlsRow = new LinearLayout(this);
-        controlsRow.setOrientation(LinearLayout.HORIZONTAL);
-        controlsRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+                View swatch = new View(this);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(44), dp(26));
+                slp.bottomMargin = dp(4);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setShape(GradientDrawable.RECTANGLE);
+                bg.setCornerRadius(dp(6));
+                if (mode == BubblePrefs.BoardMode.LIVE) {
+                    bg.setColor(0x22FFFFFF);
+                    bg.setStroke(dp(1), COLOR_SAND, dp(4), dp(3));
+                } else {
+                    bg.setColor(mode.bgColor);
+                    bg.setStroke(dp(1), mode.isLight ? 0x5518181B : 0x55FFFFFF);
+                }
+                swatch.setBackground(bg);
+                card.addView(swatch, slp);
+
+                TextView label = new TextView(this);
+                label.setText(mode.label);
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                label.setTextColor(COLOR_OFF_WHITE);
+                label.setSingleLine(true);
+                card.addView(label);
+
+                card.setOnClickListener(v -> {
+                    sketchView.setBoardMode(mode);
+                    refreshBoardsPopoverUi();
+                    refreshStylePopoverUi();
+                });
+
+                boardCards.put(mode, card);
+                row.addView(card);
+            }
+            pop.addView(row, rlp);
+        }
+
+        // Pattern row (for non-Live boards)
+        patternRow = new LinearLayout(this);
+        patternRow.setOrientation(LinearLayout.HORIZONTAL);
+        patternRow.setBackground(makeRoundedBg(COLOR_SURFACE_SUB, dp(12), COLOR_BORDER, dp(1)));
+        patternRow.setPadding(dp(3), dp(3), dp(3), dp(3));
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        crLp.topMargin = dp(10);
-        controlsRow.setLayoutParams(crLp);
+        prLp.topMargin = dp(10);
+        patternRow.setLayoutParams(prLp);
 
-        thicknessButtons = new View[SketchView.THICKNESS_VALUES.length];
-        float[] dotRadiiDp = new float[] { 3.2f, 5.2f, 7.6f };
+        for (BubblePrefs.BoardPattern pattern : BubblePrefs.BoardPattern.values()) {
+            TextView tv = new TextView(this);
+            tv.setText(pattern.label);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            tv.setGravity(Gravity.CENTER);
+            tv.setPadding(dp(8), dp(6), dp(8), dp(6));
+            tv.setSingleLine(true);
+            tv.setOnClickListener(v -> {
+                sketchView.setBoardPattern(pattern);
+                refreshBoardsPopoverUi();
+            });
+            patternPills.put(pattern, tv);
+            patternRow.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        pop.addView(patternRow);
+
+        // Quick zoom row (for non-Live boards)
+        zoomRow = new LinearLayout(this);
+        zoomRow.setOrientation(LinearLayout.HORIZONTAL);
+        zoomRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams zrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        zrLp.topMargin = dp(10);
+        zoomRow.setLayoutParams(zrLp);
+
+        TextView zoomTitle = new TextView(this);
+        zoomTitle.setText("Zoom");
+        zoomTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        zoomTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        zoomTitle.setTextColor(COLOR_MUTED_ASH);
+        zoomRow.addView(zoomTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        IconGlyphView zoomOutBtn = makeGlyph(IconGlyphView.Glyph.MINUS, "Zoom out", 30);
+        zoomOutBtn.setOnClickListener(v -> sketchView.zoomBy(0.8f));
+        zoomRow.addView(zoomOutBtn, glyphParams(6));
+
+        popoverZoomLabel = new TextView(this);
+        popoverZoomLabel.setText("100%");
+        popoverZoomLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        popoverZoomLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        popoverZoomLabel.setTextColor(COLOR_OFF_WHITE);
+        popoverZoomLabel.setGravity(Gravity.CENTER);
+        popoverZoomLabel.setPadding(dp(8), dp(4), dp(8), dp(4));
+        popoverZoomLabel.setBackground(makeRoundedBg(COLOR_SURFACE_SUB, dp(8), COLOR_BORDER, dp(1)));
+        popoverZoomLabel.setOnClickListener(v -> sketchView.resetView());
+        LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.WRAP_CONTENT);
+        zlp.setMarginEnd(dp(6));
+        zoomRow.addView(popoverZoomLabel, zlp);
+
+        IconGlyphView zoomInBtn = makeGlyph(IconGlyphView.Glyph.PLUS, "Zoom in", 30);
+        zoomInBtn.setOnClickListener(v -> sketchView.zoomBy(1.25f));
+        zoomRow.addView(zoomInBtn, glyphParams(0));
+
+        pop.addView(zoomRow);
+        return pop;
+    }
+
+    private LinearLayout buildStylePopover() {
+        LinearLayout pop = new LinearLayout(this);
+        pop.setOrientation(LinearLayout.VERTICAL);
+        pop.setBackground(makeRoundedBg(COLOR_POPOVER_BG, dp(22), COLOR_BORDER, dp(1)));
+        pop.setElevation(dp(16));
+        pop.setPadding(dp(12), dp(12), dp(12), dp(10));
+
+        // 10 studio ink swatches arranged cleanly in 2 rows of 5
+        swatchViews = new View[SketchView.INK_COLORS.length];
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            if (r == 0) {
+                rlp.bottomMargin = dp(8);
+            }
+            for (int c = 0; c < 5; c++) {
+                final int index = r * 5 + c;
+                View sw = new View(this);
+                int size = dp(28);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(size, size);
+                if (c < 4) {
+                    slp.setMarginEnd(dp(10));
+                }
+                sw.setLayoutParams(slp);
+                sw.setOnClickListener(v -> {
+                    sketchView.setSelectedSwatchIndex(index);
+                    if (sketchView.getTool() == SketchView.Tool.ERASER) {
+                        selectTool(SketchView.Tool.PEN);
+                    }
+                    refreshStylePopoverUi();
+                });
+                swatchViews[index] = sw;
+                row.addView(sw);
+            }
+            pop.addView(row, rlp);
+        }
+
+        // Stroke weights (XS, S, M, L) + Hide UI 4s + Power/Stop
+        LinearLayout weightsRow = new LinearLayout(this);
+        weightsRow.setOrientation(LinearLayout.HORIZONTAL);
+        weightsRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        wlp.topMargin = dp(10);
+        weightsRow.setLayoutParams(wlp);
+
+        weightChips = new View[SketchView.THICKNESS_VALUES.length];
+        float[] dotSizeDp = new float[] { 4f, 7f, 11f, 15f };
         for (int i = 0; i < SketchView.THICKNESS_VALUES.length; i++) {
             final int idx = i;
             FrameLayout chip = new FrameLayout(this);
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(34), dp(32));
-            clp.setMarginEnd(dp(6));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(30), dp(30));
+            clp.setMarginEnd(dp(4));
             chip.setLayoutParams(clp);
-            chip.setContentDescription("Stroke size " + SketchView.THICKNESS_LABELS[i]);
+            chip.setContentDescription("Stroke " + SketchView.THICKNESS_LABELS[i]);
 
             View dot = new View(this);
-            int d = Math.round(dp(Math.round(dotRadiiDp[i] * 2f)));
+            int d = Math.max(dp(4), Math.round(dp(Math.round(dotSizeDp[i]))));
             FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(d, d, Gravity.CENTER);
             dot.setLayoutParams(dlp);
-            GradientDrawable circle = new GradientDrawable();
-            circle.setShape(GradientDrawable.OVAL);
-            circle.setColor(COLOR_TEXT_PRIMARY);
-            dot.setBackground(circle);
             chip.addView(dot);
 
             chip.setOnClickListener(v -> {
                 sketchView.setThicknessIndex(idx);
                 refreshStylePopoverUi();
             });
-            thicknessButtons[i] = chip;
-            controlsRow.addView(chip);
+            weightChips[i] = chip;
+            weightsRow.addView(chip);
         }
 
-        View flexSpace = new View(this);
-        controlsRow.addView(flexSpace, new LinearLayout.LayoutParams(0, 1, 1f));
+        weightsRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        gridBtn = makeGlyph(IconGlyphView.Glyph.GRID, "Toggle dot grid", 32);
-        gridBtn.setOnClickListener(v -> {
-            sketchView.toggleDotGrid();
-            refreshStylePopoverUi();
-        });
-        controlsRow.addView(gridBtn, glyphParams(4));
-
-        hideUiBtn = makeGlyph(IconGlyphView.Glyph.EYE, "Hide toolbar for 4 seconds", 32);
-        hideUiBtn.setAccentColor(COLOR_ACCENT_CYAN);
+        hideUiBtn = makeGlyph(IconGlyphView.Glyph.EYE, "Hide toolbar for 4 seconds", 30);
         hideUiBtn.setOnClickListener(v -> {
             closePopovers();
             hideDockTemporarily();
         });
-        controlsRow.addView(hideUiBtn, glyphParams(4));
+        weightsRow.addView(hideUiBtn, glyphParams(2));
 
-        powerBtn = makeGlyph(IconGlyphView.Glyph.POWER, "Stop FloatSketch", 32);
-        powerBtn.setIdleIconColor(0xFFFDA4AF);
+        IconGlyphView powerBtn = makeGlyph(IconGlyphView.Glyph.POWER, "Stop FloatSketch", 30);
+        powerBtn.setIdleIconColor(COLOR_TERRACOTTA);
         powerBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             stopSelf();
         });
-        controlsRow.addView(powerBtn, glyphParams(0));
+        weightsRow.addView(powerBtn, glyphParams(0));
 
-        pop.addView(controlsRow);
-
-        // Row 3: Live / Dark / White segmented mode pills
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        modeRow.setBackground(makeRoundedBg(COLOR_SEGMENT_BG, dp(14), 0x1AFFFFFF, dp(1)));
-        modeRow.setPadding(dp(3), dp(3), dp(3), dp(3));
-        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        mrLp.topMargin = dp(10);
-        modeRow.setLayoutParams(mrLp);
-
-        BubblePrefs.CanvasMode[] modes = BubblePrefs.CanvasMode.values();
-        for (int i = 0; i < modes.length; i++) {
-            final BubblePrefs.CanvasMode mode = modes[i];
-            TextView pill = new TextView(this);
-            pill.setText(mode.label);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            pill.setGravity(Gravity.CENTER);
-            pill.setPadding(dp(10), dp(6), dp(10), dp(6));
-            pill.setSingleLine(true);
-            pill.setOnClickListener(v -> {
-                sketchView.setCanvasMode(mode);
-                refreshStylePopoverUi();
-            });
-            modeButtons.put(mode, pill);
-            modeRow.addView(pill, new LinearLayout.LayoutParams(
-                    0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f
-            ));
-        }
-        pop.addView(modeRow);
-
+        pop.addView(weightsRow);
         return pop;
     }
 
@@ -1036,6 +1177,9 @@ public class OverlayService extends Service {
         if (penBtn != null) {
             penBtn.setActive(selected == SketchView.Tool.PEN);
         }
+        if (highlighterBtn != null) {
+            highlighterBtn.setActive(selected == SketchView.Tool.HIGHLIGHTER);
+        }
         if (eraserBtn != null) {
             eraserBtn.setActive(selected == SketchView.Tool.ERASER);
         }
@@ -1048,63 +1192,99 @@ public class OverlayService extends Service {
         }
     }
 
+    private void refreshBoardsPopoverUi() {
+        if (sketchView == null) {
+            return;
+        }
+        BubblePrefs.BoardMode activeMode = sketchView.getBoardMode();
+        boolean isLive = (activeMode == BubblePrefs.BoardMode.LIVE);
+
+        for (Map.Entry<BubblePrefs.BoardMode, LinearLayout> entry : boardCards.entrySet()) {
+            boolean active = (entry.getKey() == activeMode);
+            entry.getValue().setBackground(makeRoundedBg(
+                    active ? 0x26EDE9E0 : COLOR_SURFACE_SUB,
+                    dp(10),
+                    active ? COLOR_ALABASTER : COLOR_BORDER,
+                    active ? dp(1) : dp(1)
+            ));
+        }
+
+        if (patternRow != null) {
+            patternRow.setVisibility(isLive ? View.GONE : View.VISIBLE);
+        }
+        if (zoomRow != null) {
+            zoomRow.setVisibility(isLive ? View.GONE : View.VISIBLE);
+        }
+
+        BubblePrefs.BoardPattern activePattern = sketchView.getBoardPattern();
+        for (Map.Entry<BubblePrefs.BoardPattern, TextView> entry : patternPills.entrySet()) {
+            boolean active = (entry.getKey() == activePattern);
+            TextView tv = entry.getValue();
+            tv.setTextColor(active ? COLOR_DARK_TEXT : COLOR_MUTED_ASH);
+            tv.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+            tv.setBackground(active ? makeRoundedBg(COLOR_ALABASTER, dp(9), 0, 0) : null);
+        }
+
+        if (popoverZoomLabel != null) {
+            popoverZoomLabel.setText(sketchView.getZoomPercent() + "%");
+        }
+        if (boardsBtn != null) {
+            boardsBtn.setActive(!isLive);
+        }
+    }
+
     private void refreshStylePopoverUi() {
         if (sketchView == null) {
             return;
         }
-        BubblePrefs.CanvasMode mode = sketchView.getCanvasMode();
         int selectedSwatch = sketchView.getSelectedSwatchIndex();
-
         if (swatchViews != null) {
             for (int i = 0; i < swatchViews.length; i++) {
-                int color = SketchView.getSwatchColor(i, mode);
                 boolean active = (i == selectedSwatch);
                 GradientDrawable gd = new GradientDrawable();
                 gd.setShape(GradientDrawable.OVAL);
-                gd.setColor(color);
-                if (active) {
-                    gd.setStroke(dp(3), COLOR_ACCENT_CYAN);
-                } else {
-                    gd.setStroke(dp(1), color == SketchView.INK_ADAPTIVE_DARK ? 0x99FFFFFF : 0x55FFFFFF);
-                }
+                gd.setColor(SketchView.INK_COLORS[i]);
+                gd.setStroke(active ? dp(3) : dp(1), active ? COLOR_SAND : 0x44FFFFFF);
                 swatchViews[i].setBackground(gd);
                 swatchViews[i].setScaleX(active ? 1.14f : 1f);
                 swatchViews[i].setScaleY(active ? 1.14f : 1f);
             }
         }
 
-        if (thicknessButtons != null) {
-            int activeIdx = sketchView.getThicknessIndex();
-            for (int i = 0; i < thicknessButtons.length; i++) {
-                boolean active = (i == activeIdx);
-                thicknessButtons[i].setBackground(makeRoundedBg(
-                        active ? COLOR_ACCENT_BLUE : COLOR_SEGMENT_BG,
-                        dp(10),
-                        active ? 0xFF60A5FA : 0x22FFFFFF,
+        if (weightChips != null) {
+            int activeWeight = sketchView.getThicknessIndex();
+            for (int i = 0; i < weightChips.length; i++) {
+                boolean active = (i == activeWeight);
+                FrameLayout chip = (FrameLayout) weightChips[i];
+                chip.setBackground(makeRoundedBg(
+                        active ? COLOR_ALABASTER : COLOR_SURFACE_SUB,
+                        dp(9),
+                        active ? COLOR_ALABASTER : COLOR_BORDER,
                         dp(1)
                 ));
+                View dot = chip.getChildAt(0);
+                GradientDrawable dotBg = new GradientDrawable();
+                dotBg.setShape(GradientDrawable.OVAL);
+                dotBg.setColor(active ? COLOR_DARK_TEXT : COLOR_OFF_WHITE);
+                dot.setBackground(dotBg);
             }
         }
 
-        for (Map.Entry<BubblePrefs.CanvasMode, TextView> entry : modeButtons.entrySet()) {
-            boolean active = (entry.getKey() == mode);
-            TextView tv = entry.getValue();
-            tv.setTextColor(active ? 0xFFFFFFFF : COLOR_TEXT_MUTED);
-            tv.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
-            tv.setBackground(active
-                    ? makeRoundedBg(COLOR_ACCENT_BLUE, dp(11), 0x55FFFFFF, dp(1))
-                    : null);
-        }
-
-        if (gridBtn != null) {
-            gridBtn.setActive(sketchView.isShowDotGrid());
-            gridBtn.setAccentColor(COLOR_ACCENT_BLUE);
-        }
         if (hideUiBtn != null) {
-            hideUiBtn.setVisibility(mode == BubblePrefs.CanvasMode.TRANSPARENT ? View.VISIBLE : View.GONE);
+            hideUiBtn.setVisibility(sketchView.isLiveMode() ? View.VISIBLE : View.GONE);
         }
         if (styleDotBtn != null) {
             styleDotBtn.update(sketchView.getCurrentInkColor(), sketchView.getThicknessIndex());
+        }
+    }
+
+    private void onTransformChanged(int zoomPercent, boolean isModified) {
+        if (popoverZoomLabel != null) {
+            popoverZoomLabel.setText(zoomPercent + "%");
+        }
+        if (zoomPill != null) {
+            zoomPill.setText(zoomPercent + "%");
+            zoomPill.setVisibility(isModified ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1126,17 +1306,18 @@ public class OverlayService extends Service {
         boolean show = (target.getVisibility() != View.VISIBLE);
         closePopovers();
         if (show) {
+            refreshBoardsPopoverUi();
             refreshStylePopoverUi();
             target.setVisibility(View.VISIBLE);
             target.setAlpha(0f);
-            target.setScaleX(0.94f);
-            target.setScaleY(0.94f);
+            target.setScaleX(0.95f);
+            target.setScaleY(0.95f);
             target.animate()
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(170)
-                    .setInterpolator(new OvershootInterpolator(1.1f))
+                    .setDuration(160)
+                    .setInterpolator(new OvershootInterpolator(1.05f))
                     .start();
         }
     }
@@ -1145,6 +1326,9 @@ public class OverlayService extends Service {
         if (shapesPopover != null) {
             shapesPopover.setVisibility(View.GONE);
         }
+        if (boardsPopover != null) {
+            boardsPopover.setVisibility(View.GONE);
+        }
         if (stylePopover != null) {
             stylePopover.setVisibility(View.GONE);
         }
@@ -1152,21 +1336,24 @@ public class OverlayService extends Service {
 
     private boolean isAnyPopoverOpen() {
         return (shapesPopover != null && shapesPopover.getVisibility() == View.VISIBLE)
+                || (boardsPopover != null && boardsPopover.getVisibility() == View.VISIBLE)
                 || (stylePopover != null && stylePopover.getVisibility() == View.VISIBLE);
     }
 
     private void applyDockPlacement() {
-        if (dockContainer == null || dockPill == null || shapesPopover == null || stylePopover == null) {
+        if (dockContainer == null || dockPill == null
+                || shapesPopover == null || boardsPopover == null || stylePopover == null) {
             return;
         }
-        // Reorder popovers so they always open toward the center of the screen
         dockContainer.removeAllViews();
         if (dockAtTop) {
             dockContainer.addView(dockPill);
             dockContainer.addView(shapesPopover, popoverLayoutParams());
+            dockContainer.addView(boardsPopover, popoverLayoutParams());
             dockContainer.addView(stylePopover, popoverLayoutParams());
         } else {
             dockContainer.addView(shapesPopover, popoverLayoutParams());
+            dockContainer.addView(boardsPopover, popoverLayoutParams());
             dockContainer.addView(stylePopover, popoverLayoutParams());
             dockContainer.addView(dockPill);
         }
@@ -1181,6 +1368,18 @@ public class OverlayService extends Service {
         lp.topMargin = dockAtTop ? (safeInsets.top + dp(10)) : 0;
         lp.bottomMargin = dockAtTop ? 0 : (safeInsets.bottom + dp(12));
         dockContainer.setLayoutParams(lp);
+
+        if (zoomPill != null) {
+            FrameLayout.LayoutParams zlp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    (dockAtTop ? Gravity.BOTTOM : Gravity.TOP) | Gravity.END
+            );
+            zlp.rightMargin = safeInsets.right + dp(14);
+            zlp.bottomMargin = dockAtTop ? (safeInsets.bottom + dp(16)) : 0;
+            zlp.topMargin = dockAtTop ? 0 : (safeInsets.top + dp(14));
+            zoomPill.setLayoutParams(zlp);
+        }
     }
 
     private void hideDockTemporarily() {
@@ -1217,8 +1416,7 @@ public class OverlayService extends Service {
         }
         closePopovers();
 
-        if (sketchView.getCanvasMode() == BubblePrefs.CanvasMode.TRANSPARENT) {
-            // Real background screenshot + ink composite pipeline
+        if (sketchView.isLiveMode()) {
             int[] loc = new int[2];
             sketchView.getLocationOnScreen(loc);
             Bitmap inkBitmap = sketchView.exportInkOnlyBitmap();
@@ -1231,11 +1429,11 @@ public class OverlayService extends Service {
                     inkBitmap,
                     loc[0],
                     loc[1],
+                    statusBarHeightPx,
                     isShare,
                     this::ensureBubbleAdded
             );
 
-            // Hide both overlay & bubble so zero FloatSketch pixels appear in capture
             hideOverlay(false);
 
             Intent permIntent = new Intent(this, CapturePermissionActivity.class);
@@ -1244,10 +1442,10 @@ public class OverlayService extends Service {
             return;
         }
 
-        // DARK / WHITE templates: instant zero-popup smart auto-crop PNG export
-        File sketchesDir = new File(getCacheDir(), SKETCHES_DIR);
-        if (!sketchesDir.exists() && !sketchesDir.mkdirs()) {
-            Toast.makeText(this, "Failed to create sketch cache", Toast.LENGTH_SHORT).show();
+        // Non-Live board: instant zero-popup smart auto-crop PNG export keeping only latest 1 file
+        File sketchesDir = ScreenCaptureService.prepareCleanSketchDir(this);
+        if (sketchesDir == null) {
+            Toast.makeText(this, "Failed to prepare cache", Toast.LENGTH_SHORT).show();
             return;
         }
         File outFile = new File(sketchesDir, "floatsketch_" + System.currentTimeMillis() + ".png");
@@ -1255,13 +1453,13 @@ public class OverlayService extends Service {
             Toast.makeText(this, "Failed to export sketch", Toast.LENGTH_SHORT).show();
             return;
         }
-        Uri uri = androidx.core.content.FileProvider.getUriForFile(
+        Uri uri = FileProvider.getUriForFile(
                 this,
                 getPackageName() + ".fileprovider",
                 outFile
         );
         hideOverlay(true);
-        ScreenCaptureService.dispatchUri(this, uri, isShare, "Cropped PNG copied!");
+        ScreenCaptureService.dispatchUri(this, uri, isShare, "Board PNG copied");
     }
 
     private IconGlyphView makeGlyph(IconGlyphView.Glyph glyph, String desc, int sizeDp) {
@@ -1307,10 +1505,10 @@ public class OverlayService extends Service {
 
     private View makeHairlineDivider() {
         View v = new View(this);
-        v.setBackgroundColor(0x26FFFFFF);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(20));
-        lp.setMarginStart(dp(3));
-        lp.setMarginEnd(dp(5));
+        v.setBackgroundColor(COLOR_BORDER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(19));
+        lp.setMarginStart(dp(2));
+        lp.setMarginEnd(dp(4));
         v.setLayoutParams(lp);
         return v;
     }
@@ -1357,37 +1555,36 @@ public class OverlayService extends Service {
     }
 
     /**
-     * Compact dock button displaying the live current ink color dot ringed by
-     * stroke-thickness width (S / M / L).
+     * Compact dock button displaying the live ink color dot ringed by stroke weight.
      */
     private final class StyleDotView extends View {
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private int inkColor = 0xFF06B6D4;
-        private int thicknessIdx = 1;
+        private int inkColor = COLOR_OFF_WHITE;
+        private int weightIdx = 1;
 
         StyleDotView(Context context) {
             super(context);
             ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setColor(0x88FFFFFF);
+            ringPaint.setColor(0x66F2EFE9);
             dotPaint.setStyle(Paint.Style.FILL);
             bgPaint.setStyle(Paint.Style.FILL);
-            bgPaint.setColor(0xFF1A2030);
+            bgPaint.setColor(COLOR_SURFACE_SUB);
             setClickable(true);
             setFocusable(true);
-            setContentDescription("Brush color, size, and canvas mode");
+            setContentDescription("Ink color, stroke weight, and stop menu");
         }
 
         void update(int color, int thicknessIndex) {
             this.inkColor = color;
-            this.thicknessIdx = thicknessIndex;
+            this.weightIdx = thicknessIndex;
             invalidate();
         }
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            int px = dp(36);
+            int px = dp(34);
             setMeasuredDimension(resolveSize(px, widthMeasureSpec), resolveSize(px, heightMeasureSpec));
         }
 
@@ -1397,8 +1594,8 @@ public class OverlayService extends Service {
             if (action == MotionEvent.ACTION_DOWN) {
                 animate().scaleX(0.90f).scaleY(0.90f).setDuration(80).start();
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                animate().scaleX(1f).scaleY(1f).setDuration(180)
-                        .setInterpolator(new OvershootInterpolator(1.5f)).start();
+                animate().scaleX(1f).scaleY(1f).setDuration(170)
+                        .setInterpolator(new OvershootInterpolator(1.4f)).start();
             }
             return super.onTouchEvent(event);
         }
@@ -1408,14 +1605,14 @@ public class OverlayService extends Service {
             super.onDraw(canvas);
             float cx = getWidth() * 0.5f;
             float cy = getHeight() * 0.5f;
-            float outerR = Math.min(cx, cy) - dp(4);
+            float outerR = Math.min(cx, cy) - dp(3);
             canvas.drawCircle(cx, cy, outerR, bgPaint);
 
-            float ringStroke = dp(1) + thicknessIdx * dp(1);
+            float ringStroke = dp(1) + weightIdx * dp(1) * 0.6f;
             ringPaint.setStrokeWidth(ringStroke);
             canvas.drawCircle(cx, cy, outerR - ringStroke * 0.5f, ringPaint);
 
-            float dotRadius = dp(5) + thicknessIdx * dp(1);
+            float dotRadius = dp(4) + weightIdx * dp(1);
             dotPaint.setColor(inkColor);
             canvas.drawCircle(cx, cy, dotRadius, dotPaint);
         }

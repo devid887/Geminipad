@@ -6,8 +6,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 
 /**
- * SharedPreferences-backed configuration for the FloatSketch floating bubble
- * and default drawing canvas mode.
+ * SharedPreferences-backed configuration for FloatSketch v4.0 Calm Matte Studio.
  */
 public final class BubblePrefs {
 
@@ -23,24 +22,28 @@ public final class BubblePrefs {
     public static final int DEFAULT_ALPHA = 85;
 
     public static final boolean DEFAULT_AUTO_DIM = true;
-    public static final String DEFAULT_COLOR_HEX = "#2563EB";
+    public static final String DEFAULT_COLOR_HEX = "#5B7C99";
 
     public static final String[] COLOR_HEX_PRESETS = new String[] {
-            "#18181B", // Obsidian
-            "#2563EB", // Cobalt
-            "#059669", // Emerald
-            "#E11D48", // Coral
-            "#7C3AED", // Violet
-            "#99FFFFFF" // Frosted Glass
+            "#18181B",   // Obsidian
+            "#E8E3D9",   // Warm Bone
+            "#6B8F71",   // Sage
+            "#C69C6D",   // Sand
+            "#B85D53",   // Terracotta
+            "#5B7C99",   // Slate Blue
+            "#8B6F9C",   // Dusty Plum
+            "#99EAE6DF"  // Frosted Mist
     };
 
     public static final String[] COLOR_NAMES = new String[] {
             "Obsidian",
-            "Cobalt",
-            "Emerald",
-            "Coral",
-            "Violet",
-            "Frosted Glass"
+            "Warm Bone",
+            "Sage",
+            "Sand",
+            "Terracotta",
+            "Slate Blue",
+            "Dusty Plum",
+            "Frosted Mist"
     };
 
     public enum Style {
@@ -67,31 +70,68 @@ public final class BubblePrefs {
         }
     }
 
-    public enum CanvasMode {
-        TRANSPARENT("Live"),
-        DARK("Dark"),
-        WHITE("White");
+    public enum BoardMode {
+        LIVE("Live", 0x00000000, 0x38EDE9E0, false),
+        WARM_PAPER("Warm Paper", 0xFFF5F1E8, 0xFFD2CABB, true),
+        MATTE_SLATE("Matte Slate", 0xFF141417, 0xFF2B2B33, false),
+        CHALKBOARD("Chalkboard", 0xFF1A3027, 0xFF2E4D40, false),
+        BLUEPRINT("Blueprint", 0xFF10243E, 0xFF27476E, false),
+        PURE_WHITE("Pure White", 0xFFFFFFFF, 0xFFD4D4D8, true);
 
         public final String label;
+        public final int bgColor;
+        public final int patternColor;
+        public final boolean isLight;
 
-        CanvasMode(String label) {
+        BoardMode(String label, int bgColor, int patternColor, boolean isLight) {
             this.label = label;
+            this.bgColor = bgColor;
+            this.patternColor = patternColor;
+            this.isLight = isLight;
         }
 
-        public CanvasMode next() {
-            CanvasMode[] values = values();
-            return values[(ordinal() + 1) % values.length];
-        }
-
-        public static CanvasMode fromName(String name) {
+        public static BoardMode fromName(String name) {
             if (name != null) {
-                for (CanvasMode m : values()) {
+                if ("TRANSPARENT".equalsIgnoreCase(name)) {
+                    return LIVE;
+                }
+                if ("DARK".equalsIgnoreCase(name)) {
+                    return MATTE_SLATE;
+                }
+                if ("WHITE".equalsIgnoreCase(name)) {
+                    return PURE_WHITE;
+                }
+                for (BoardMode m : values()) {
                     if (m.name().equalsIgnoreCase(name)) {
                         return m;
                     }
                 }
             }
-            return TRANSPARENT;
+            return LIVE;
+        }
+    }
+
+    public enum BoardPattern {
+        NONE("None"),
+        DOTS("Dots"),
+        GRAPH("Graph"),
+        RULED("Ruled");
+
+        public final String label;
+
+        BoardPattern(String label) {
+            this.label = label;
+        }
+
+        public static BoardPattern fromName(String name) {
+            if (name != null) {
+                for (BoardPattern p : values()) {
+                    if (p.name().equalsIgnoreCase(name)) {
+                        return p;
+                    }
+                }
+            }
+            return DOTS;
         }
     }
 
@@ -100,7 +140,9 @@ public final class BubblePrefs {
     private static final String KEY_SIZE_DP = "sizeDp";
     private static final String KEY_ALPHA = "alpha";
     private static final String KEY_AUTO_DIM = "autoDim";
-    private static final String KEY_DEFAULT_CANVAS_MODE = "defaultCanvasMode";
+    private static final String KEY_DEFAULT_BOARD_MODE = "defaultBoardMode";
+    private static final String KEY_LEGACY_CANVAS_MODE = "defaultCanvasMode";
+    private static final String KEY_DEFAULT_PATTERN = "defaultBoardPattern";
 
     private final SharedPreferences prefs;
 
@@ -159,15 +201,26 @@ public final class BubblePrefs {
         prefs.edit().putBoolean(KEY_AUTO_DIM, autoDim).apply();
     }
 
-    public CanvasMode getDefaultCanvasMode() {
-        return CanvasMode.fromName(
-                prefs.getString(KEY_DEFAULT_CANVAS_MODE, CanvasMode.TRANSPARENT.name())
-        );
+    public BoardMode getDefaultBoardMode() {
+        String saved = prefs.getString(KEY_DEFAULT_BOARD_MODE, null);
+        if (saved == null) {
+            saved = prefs.getString(KEY_LEGACY_CANVAS_MODE, BoardMode.LIVE.name());
+        }
+        return BoardMode.fromName(saved);
     }
 
-    public void setDefaultCanvasMode(CanvasMode mode) {
-        CanvasMode safe = (mode != null) ? mode : CanvasMode.TRANSPARENT;
-        prefs.edit().putString(KEY_DEFAULT_CANVAS_MODE, safe.name()).apply();
+    public void setDefaultBoardMode(BoardMode mode) {
+        BoardMode safe = (mode != null) ? mode : BoardMode.LIVE;
+        prefs.edit().putString(KEY_DEFAULT_BOARD_MODE, safe.name()).apply();
+    }
+
+    public BoardPattern getDefaultBoardPattern() {
+        return BoardPattern.fromName(prefs.getString(KEY_DEFAULT_PATTERN, BoardPattern.DOTS.name()));
+    }
+
+    public void setDefaultBoardPattern(BoardPattern pattern) {
+        BoardPattern safe = (pattern != null) ? pattern : BoardPattern.DOTS;
+        prefs.edit().putString(KEY_DEFAULT_PATTERN, safe.name()).apply();
     }
 
     public String getColorDisplayName() {
@@ -181,9 +234,9 @@ public final class BubblePrefs {
     }
 
     public String getSummary() {
-        String dimLabel = isAutoDim() ? "Auto-Dim" : "Always Bright";
-        return getStyle().label + " • " + getSizeDp() + "dp • "
-                + getAlphaPercent() + "% • " + dimLabel;
+        String dimLabel = isAutoDim() ? "Auto-Dim" : "Steady";
+        return getStyle().label + " · " + getSizeDp() + "dp · "
+                + getAlphaPercent() + "% · " + dimLabel;
     }
 
     public static void notifyPrefsChanged(Context context) {

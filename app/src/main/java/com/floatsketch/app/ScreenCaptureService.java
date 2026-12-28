@@ -42,14 +42,13 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
-import java.util.Comparator;
 
 /**
  * Lightweight one-shot foreground mediaProjection service used exclusively in
- * Live (TRANSPARENT) mode to capture the underlying phone screen, composite the
- * user's transparent ink bitmap at exact screen coordinates, save/copy/share
- * the resulting PNG, release all projection resources, and stop immediately.
+ * Live mode to capture the underlying screen cleanly (380ms settle, 2nd-frame
+ * preference with 1st-frame fallback, top status-bar auto-crop), composite the
+ * user's transparent ink bitmap at exact coordinates, persist only the single
+ * newest PNG in cache/sketches/, release projection resources, and stop.
  */
 public class ScreenCaptureService extends Service {
 
@@ -59,21 +58,21 @@ public class ScreenCaptureService extends Service {
 
     public static final String EXTRA_RESULT_CODE = "extra_result_code";
     public static final String EXTRA_RESULT_DATA = "extra_result_data";
-    public static final String GEMINI_PACKAGE = "com.google.android.apps.bard";
 
     private static final String CHANNEL_ID = "floatsketch_capture_channel";
     private static final int NOTIFICATION_ID = 102;
     private static final String SKETCHES_DIR = "sketches";
-    private static final int MAX_CACHED_SKETCHES = 12;
 
-    private static final long CAPTURE_DELAY_MS = 220L;
-    private static final long CAPTURE_TIMEOUT_MS = 1800L;
+    private static final long CAPTURE_DELAY_MS = 380L;
+    private static final long SECOND_FRAME_WAIT_MS = 300L;
+    private static final long CAPTURE_TIMEOUT_MS = 2200L;
     private static final float FALLBACK_PADDING_DP = 32f;
 
     // Static in-process handoff avoids passing large bitmaps via Intent extras.
     private static Bitmap pendingInkBitmap;
     private static int pendingOffsetX;
     private static int pendingOffsetY;
+    private static int pendingStatusBarHeight;
     private static boolean pendingIsShare;
     private static SessionCallback pendingCallback;
 
@@ -86,6 +85,7 @@ public class ScreenCaptureService extends Service {
     private Bitmap sessionInkBitmap;
     private int sessionOffsetX;
     private int sessionOffsetY;
+    private int sessionStatusBarHeight;
     private boolean sessionIsShare;
     private SessionCallback sessionCallback;
 
@@ -94,9 +94,25 @@ public class ScreenCaptureService extends Service {
     private long earliestFrameTimeMs;
     private boolean captureInProgress = false;
     private boolean frameHandled = false;
+    private int postDelayFrameCount = 0;
+    private Bitmap firstCapturedFrame;
+
+    private final Runnable secondFrameFallbackRunnable = () -> {
+        if (!frameHandled && firstCapturedFrame != null) {
+            Bitmap chosen = firstCapturedFrame;
+            firstCapturedFrame = null;
+            finalizeCapturedFrame(chosen);
+        }
+    };
 
     private final Runnable timeoutRunnable = () -> {
         if (!frameHandled) {
+            if (firstCapturedFrame != null) {
+                Bitmap chosen = firstCapturedFrame;
+                firstCapturedFrame = null;
+                finalizeCapturedFrame(chosen);
+                return;
+            }
             frameHandled = true;
             Bitmap fallbackInk = consumeSessionInk();
             releaseProjectionResources();
@@ -110,19 +126,21 @@ public class ScreenCaptureService extends Service {
         @Override
         public void run() {
             if (!frameHandled) {
-                tryAcquireAndCompositeFrame();
+                tryAcquireFrame();
             }
         }
     };
 
     public static void prepareSession(Bitmap inkBitmap, int offsetX, int offsetY,
-                                      boolean isShare, SessionCallback callback) {
+                                      int statusBarHeight, boolean isShare,
+                                      SessionCallback callback) {
         if (pendingInkBitmap != null && pendingInkBitmap != inkBitmap && !pendingInkBitmap.isRecycled()) {
             pendingInkBitmap.recycle();
         }
         pendingInkBitmap = inkBitmap;
         pendingOffsetX = offsetX;
         pendingOffsetY = offsetY;
+        pendingStatusBarHeight = Math.max(0, statusBarHeight);
         pendingIsShare = isShare;
         pendingCallback = callback;
     }
@@ -142,10 +160,31 @@ public class ScreenCaptureService extends Service {
         pendingCallback = null;
 
         exportFallbackCard(context.getApplicationContext(), ink, isShare,
-                "Screen capture cancelled — saved sketch card");
+                "Capture cancelled — saved sketch card");
         if (callback != null) {
             callback.onCaptureSessionFinished();
         }
+    }
+
+    /**
+     * Deletes every cached PNG in cache/sketches/. Called when OverlayService stops.
+     */
+    public static void purgeAllCachedSketches(Context context) {
+        File dir = new File(context.getCacheDir(), SKETCHES_DIR);
+        if (!dir.exists()) {
+            return;
+        }
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        dir.delete();
     }
 
     @Override
@@ -168,10 +207,10 @@ public class ScreenCaptureService extends Service {
         }
         captureInProgress = true;
 
-        // Transfer static session state into this service instance
         sessionInkBitmap = pendingInkBitmap;
         sessionOffsetX = pendingOffsetX;
         sessionOffsetY = pendingOffsetY;
+        sessionStatusBarHeight = pendingStatusBarHeight;
         sessionIsShare = pendingIsShare;
         sessionCallback = pendingCallback;
         pendingInkBitmap = null;
@@ -185,7 +224,7 @@ public class ScreenCaptureService extends Service {
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
         Intent resultData = getIntentExtraCompat(intent, EXTRA_RESULT_DATA);
         if (resultCode != Activity.RESULT_OK || resultData == null) {
-            finishWithFallback("Screen capture cancelled — saved sketch card");
+            finishWithFallback("Capture cancelled — saved sketch card");
             return START_NOT_STICKY;
         }
 
@@ -212,7 +251,13 @@ public class ScreenCaptureService extends Service {
             @Override
             public void onStop() {
                 if (!frameHandled) {
-                    finishWithFallback("Capture stopped — saved sketch card");
+                    if (firstCapturedFrame != null) {
+                        Bitmap chosen = firstCapturedFrame;
+                        firstCapturedFrame = null;
+                        finalizeCapturedFrame(chosen);
+                    } else {
+                        finishWithFallback("Capture stopped — saved sketch card");
+                    }
                 }
             }
         };
@@ -230,7 +275,7 @@ public class ScreenCaptureService extends Service {
             displayHeight = Math.max(1, dm.heightPixels);
         }
 
-        imageReader = ImageReader.newInstance(displayWidth, displayHeight, PixelFormat.RGBA_8888, 2);
+        imageReader = ImageReader.newInstance(displayWidth, displayHeight, PixelFormat.RGBA_8888, 3);
         earliestFrameTimeMs = SystemClock.uptimeMillis() + CAPTURE_DELAY_MS;
 
         imageReader.setOnImageAvailableListener(reader -> {
@@ -244,7 +289,7 @@ public class ScreenCaptureService extends Service {
                 }
                 return;
             }
-            tryAcquireAndCompositeFrame();
+            tryAcquireFrame();
         }, mainHandler);
 
         try {
@@ -263,7 +308,7 @@ public class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
 
-        // Wait ~220ms after permission dialog closes before grabbing the fresh frame
+        // Wait 380ms after hiding overlay/dialog so dismissal seam settles completely
         mainHandler.postDelayed(pollFrameRunnable, CAPTURE_DELAY_MS);
         mainHandler.postDelayed(timeoutRunnable, CAPTURE_TIMEOUT_MS);
 
@@ -274,6 +319,10 @@ public class ScreenCaptureService extends Service {
     public void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
         releaseProjectionResources();
+        if (firstCapturedFrame != null && !firstCapturedFrame.isRecycled()) {
+            firstCapturedFrame.recycle();
+            firstCapturedFrame = null;
+        }
         Bitmap leftover = consumeSessionInk();
         if (leftover != null && !leftover.isRecycled()) {
             leftover.recycle();
@@ -281,7 +330,7 @@ public class ScreenCaptureService extends Service {
         super.onDestroy();
     }
 
-    private void tryAcquireAndCompositeFrame() {
+    private void tryAcquireFrame() {
         if (frameHandled || imageReader == null) {
             return;
         }
@@ -289,40 +338,72 @@ public class ScreenCaptureService extends Service {
         try {
             image = imageReader.acquireLatestImage();
             if (image == null) {
-                // Retry briefly until the first post-delay frame arrives
-                mainHandler.postDelayed(pollFrameRunnable, 40L);
+                mainHandler.postDelayed(pollFrameRunnable, 45L);
                 return;
             }
 
-            frameHandled = true;
-            mainHandler.removeCallbacks(timeoutRunnable);
-            mainHandler.removeCallbacks(pollFrameRunnable);
-
-            Bitmap screenBitmap = unpackImageToBitmap(image, displayWidth, displayHeight);
+            Bitmap decoded = unpackImageToBitmap(image, displayWidth, displayHeight);
             image.close();
             image = null;
 
-            Bitmap ink = consumeSessionInk();
-            boolean isShare = sessionIsShare;
-
-            releaseProjectionResources();
-
-            if (screenBitmap == null) {
-                exportFallbackCard(this, ink, isShare, "Capture empty — saved sketch card");
-            } else {
-                compositeAndDispatch(screenBitmap, ink, sessionOffsetX, sessionOffsetY, isShare);
+            if (decoded == null) {
+                mainHandler.postDelayed(pollFrameRunnable, 45L);
+                return;
             }
 
-            notifyAndClearCallback();
-            stopSelf();
+            postDelayFrameCount++;
+            if (postDelayFrameCount == 1) {
+                // Keep 1st frame as fallback while waiting up to 300ms for a clean 2nd frame
+                if (firstCapturedFrame != null && !firstCapturedFrame.isRecycled()) {
+                    firstCapturedFrame.recycle();
+                }
+                firstCapturedFrame = decoded;
+                mainHandler.removeCallbacks(secondFrameFallbackRunnable);
+                mainHandler.postDelayed(secondFrameFallbackRunnable, SECOND_FRAME_WAIT_MS);
+                mainHandler.postDelayed(pollFrameRunnable, 60L);
+                return;
+            }
+
+            // 2nd frame arrived: discard 1st frame and finalize immediately
+            if (firstCapturedFrame != null && !firstCapturedFrame.isRecycled()) {
+                firstCapturedFrame.recycle();
+                firstCapturedFrame = null;
+            }
+            finalizeCapturedFrame(decoded);
         } catch (RuntimeException e) {
             if (image != null) {
                 image.close();
             }
             if (!frameHandled) {
-                finishWithFallback("Capture error — saved sketch card");
+                if (firstCapturedFrame != null) {
+                    Bitmap chosen = firstCapturedFrame;
+                    firstCapturedFrame = null;
+                    finalizeCapturedFrame(chosen);
+                } else {
+                    finishWithFallback("Capture error — saved sketch card");
+                }
             }
         }
+    }
+
+    private void finalizeCapturedFrame(Bitmap screenBitmap) {
+        if (frameHandled) {
+            screenBitmap.recycle();
+            return;
+        }
+        frameHandled = true;
+        mainHandler.removeCallbacks(timeoutRunnable);
+        mainHandler.removeCallbacks(pollFrameRunnable);
+        mainHandler.removeCallbacks(secondFrameFallbackRunnable);
+
+        Bitmap ink = consumeSessionInk();
+        boolean isShare = sessionIsShare;
+        int cropTop = Math.max(0, Math.min(sessionStatusBarHeight, screenBitmap.getHeight() / 4));
+
+        releaseProjectionResources();
+        compositeAndDispatch(screenBitmap, ink, sessionOffsetX, sessionOffsetY, cropTop, isShare);
+        notifyAndClearCallback();
+        stopSelf();
     }
 
     private Bitmap unpackImageToBitmap(Image image, int targetW, int targetH) {
@@ -346,14 +427,12 @@ public class ScreenCaptureService extends Service {
         int rowStride = plane.getRowStride();
         int tightRowBytes = imgW * 4;
 
-        // Fast path: tightly packed RGBA buffer
         if (pixelStride == 4 && rowStride == tightRowBytes && imgW == targetW && imgH == targetH) {
             Bitmap exact = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888);
             exact.copyPixelsFromBuffer(buffer);
             return exact;
         }
 
-        // Row-stride-safe unpack (handles arbitrary GPU alignment padding with zero skew)
         int rowPadding = rowStride - pixelStride * imgW;
         if (pixelStride == 4 && rowPadding >= 0 && rowPadding % pixelStride == 0) {
             int paddedWidth = imgW + (rowPadding / pixelStride);
@@ -370,7 +449,6 @@ public class ScreenCaptureService extends Service {
             }
         }
 
-        // General byte-safe fallback for non-standard row/pixel strides
         byte[] tightBytes = new byte[tightRowBytes * imgH];
         byte[] rowBuf = new byte[Math.max(tightRowBytes, rowStride)];
         for (int row = 0; row < imgH; row++) {
@@ -405,20 +483,19 @@ public class ScreenCaptureService extends Service {
     }
 
     private void compositeAndDispatch(Bitmap screenBitmap, Bitmap inkBitmap,
-                                      int offsetX, int offsetY, boolean isShare) {
-        Bitmap composited = Bitmap.createBitmap(
-                screenBitmap.getWidth(),
-                screenBitmap.getHeight(),
-                Bitmap.Config.ARGB_8888
-        );
+                                      int offsetX, int offsetY,
+                                      int statusBarCropTop, boolean isShare) {
+        int outW = screenBitmap.getWidth();
+        int outH = Math.max(1, screenBitmap.getHeight() - statusBarCropTop);
+        Bitmap composited = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
         try {
             Canvas canvas = new Canvas(composited);
-            canvas.drawBitmap(screenBitmap, 0f, 0f, null);
+            canvas.drawBitmap(screenBitmap, 0f, -statusBarCropTop, null);
             if (inkBitmap != null && !inkBitmap.isRecycled()) {
-                canvas.drawBitmap(inkBitmap, offsetX, offsetY, null);
+                canvas.drawBitmap(inkBitmap, offsetX, offsetY - statusBarCropTop, null);
             }
             Uri uri = saveBitmapToProvider(this, composited);
-            dispatchUri(this, uri, isShare, "Screenshot + sketch copied!");
+            dispatchUri(this, uri, isShare, "Screenshot copied");
         } finally {
             screenBitmap.recycle();
             if (inkBitmap != null && !inkBitmap.isRecycled()) {
@@ -532,8 +609,8 @@ public class ScreenCaptureService extends Service {
         int outW = Math.max(1, cropR - cropL);
         int outH = Math.max(1, cropB - cropT);
         int bgColor = (lumCount == 0 || (lumSum / lumCount) >= 0.45)
-                ? SketchView.COLOR_BG_DARK
-                : SketchView.COLOR_BG_WHITE;
+                ? BubblePrefs.BoardMode.MATTE_SLATE.bgColor
+                : BubblePrefs.BoardMode.WARM_PAPER.bgColor;
 
         Bitmap card = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
         try {
@@ -548,13 +625,14 @@ public class ScreenCaptureService extends Service {
         }
     }
 
+    /**
+     * Purges all older PNGs in cache/sketches/ and persists only the single latest sketch.
+     */
     static Uri saveBitmapToProvider(Context context, Bitmap bitmap) {
-        File sketchesDir = new File(context.getCacheDir(), SKETCHES_DIR);
-        if (!sketchesDir.exists() && !sketchesDir.mkdirs()) {
+        File sketchesDir = prepareCleanSketchDir(context);
+        if (sketchesDir == null) {
             return null;
         }
-        pruneOldSketches(sketchesDir);
-
         File outFile = new File(sketchesDir, "floatsketch_" + System.currentTimeMillis() + ".png");
         try (FileOutputStream fos = new FileOutputStream(outFile)) {
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
@@ -564,6 +642,26 @@ public class ScreenCaptureService extends Service {
             return null;
         }
         return FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", outFile);
+    }
+
+    /**
+     * Deletes older PNGs inside cache/sketches/ so at most 1 file remains after the next write.
+     */
+    static File prepareCleanSketchDir(Context context) {
+        File sketchesDir = new File(context.getCacheDir(), SKETCHES_DIR);
+        if (!sketchesDir.exists() && !sketchesDir.mkdirs()) {
+            return null;
+        }
+        File[] existing = sketchesDir.listFiles();
+        if (existing != null) {
+            for (File f : existing) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        }
+        return sketchesDir;
     }
 
     static void dispatchUri(Context context, Uri uri, boolean isShare, String copyToast) {
@@ -591,33 +689,10 @@ public class ScreenCaptureService extends Service {
         Intent chooser = Intent.createChooser(baseShare, "Share sketch");
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
-        Intent geminiDirect = new Intent(Intent.ACTION_SEND);
-        geminiDirect.setType("image/png");
-        geminiDirect.putExtra(Intent.EXTRA_STREAM, uri);
-        geminiDirect.setClipData(ClipData.newRawUri("FloatSketch PNG", uri));
-        geminiDirect.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        geminiDirect.setPackage(GEMINI_PACKAGE);
-        if (geminiDirect.resolveActivity(context.getPackageManager()) != null) {
-            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] { geminiDirect });
-        }
-
         try {
             context.startActivity(chooser);
         } catch (ActivityNotFoundException e) {
             Toast.makeText(context, "No app available to share PNG", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private static void pruneOldSketches(File sketchesDir) {
-        File[] files = sketchesDir.listFiles();
-        if (files == null || files.length < MAX_CACHED_SKETCHES) {
-            return;
-        }
-        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
-        int toDelete = files.length - (MAX_CACHED_SKETCHES - 1);
-        for (int i = 0; i < toDelete; i++) {
-            //noinspection ResultOfMethodCallIgnored
-            files[i].delete();
         }
     }
 
@@ -631,7 +706,7 @@ public class ScreenCaptureService extends Service {
                 "FloatSketch Screen Capture",
                 NotificationManager.IMPORTANCE_LOW
         );
-        channel.setDescription("Temporary notification while compositing your Live Mode screenshot");
+        channel.setDescription("Temporary notification while capturing a Live screen annotation");
         channel.setShowBadge(false);
         nm.createNotificationChannel(channel);
     }
