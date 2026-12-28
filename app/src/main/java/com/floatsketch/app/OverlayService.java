@@ -1794,7 +1794,7 @@ public class OverlayService extends Service {
                 .setDuration(140)
                 .withEndAction(() -> {
                     if (uiTempHidden && dockContainer != null) {
-                        dockContainer.setVisibility(View.INVISIBLE);
+                        dockContainer.setVisibility(View.GONE);
                     }
                 })
                 .start();

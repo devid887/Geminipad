@@ -231,7 +231,7 @@ public final class BubblePrefs {
     }
 
     public boolean isPalmGuardEnabled() {
-        return prefs.getBoolean(KEY_PALM_GUARD, true);
+        return prefs.getBoolean(KEY_PALM_GUARD, false);
     }
 
     public void setPalmGuardEnabled(boolean enabled) {

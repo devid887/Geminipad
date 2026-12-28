@@ -1,4 +1,4 @@
-name: Build FloatSketch v4.5 Pre-Release
+name: Build FloatSketch v4.5.1
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: FloatSketch-v4.5-debug-apk
+          name: FloatSketch-v4.5.1-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 

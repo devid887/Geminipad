@@ -5,7 +5,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PointF;
@@ -13,6 +12,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -32,14 +32,10 @@ import java.util.Deque;
 import java.util.List;
 
 /**
- * Custom Canvas infinite workspace supporting:
- * - True unbounded world coordinates (wx, wy) on all non-Live boards (0.20x–5.0x zoom)
- * - Dynamic pattern tiling (Dots, Graph, Ruled) with auto-doubled spacing when zoomed < 0.45x
- * - Hybrid palm rejection (active stylus priority + software Palm Guard for capacitive tablets)
- * - Hold-to-snap shapes (450ms hold in Pen tool snaps straight strokes to Line & loops to Circle)
- * - Quick Text Labels (movable, undoable, included in exports)
- * - Hand/Pan one-finger panning + two-finger pinch-to-zoom & pan
- * - Smart infinite export capped safely at 2400px longest side
+ * Custom Canvas infinite workspace with explicit touch state machine
+ * (TOUCH_IDLE / TOUCH_DRAW / TOUCH_PAN_ZOOM), direct screen-to-world math,
+ * screen-space saveLayer rendering, historical point smoothing, zero-false-positive
+ * stylus priority + OS palm rollback (FLAG_CANCELED), and conservative Hold-to-Snap.
  */
 public class SketchView extends View {
 
@@ -91,14 +87,20 @@ public class SketchView extends View {
     public static final String[] THICKNESS_LABELS = new String[] { "XS", "S", "M", "L" };
     private static final float[] TEXT_SIZE_SP = new float[] { 16f, 22f, 30f, 40f };
 
+    // Explicit touch state machine
+    private static final int TOUCH_IDLE = 0;
+    private static final int TOUCH_DRAW = 1;
+    private static final int TOUCH_PAN_ZOOM = 2;
+
     private static final int MAX_UNDO_STEPS = 60;
-    private static final long PINCH_CANCEL_WINDOW_MS = 90L;
-    private static final long PALM_CANCEL_WINDOW_MS = 100L;
-    private static final long HOLD_SNAP_DELAY_MS = 450L;
-    private static final float HOLD_MOVE_TOLERANCE_DP = 8f;
-    private static final float HOLD_MIN_STROKE_DP = 45f;
-    private static final float PALM_MAX_MAJOR_DP = 36f;
-    private static final float PALM_MAX_SIZE = 0.14f;
+    private static final long PINCH_CANCEL_WINDOW_MS = 120L;
+    private static final float PINCH_CANCEL_DIST_DP = 12f;
+    private static final long STYLUS_PRIORITY_COOLDOWN_MS = 500L;
+
+    // Conservative Hold-to-Snap thresholds
+    private static final long HOLD_SNAP_DELAY_MS = 550L;
+    private static final float HOLD_MOVE_TOLERANCE_DP = 6f;
+    private static final float HOLD_MIN_STROKE_DP = 80f;
 
     private static final class Stroke {
         final Tool tool;
@@ -142,9 +144,6 @@ public class SketchView extends View {
     private final RectF tempRect = new RectF();
     private final Paint.FontMetrics fontMetrics = new Paint.FontMetrics();
 
-    private final Matrix displayMatrix = new Matrix();
-    private final Matrix inverseMatrix = new Matrix();
-    private final float[] ptScratch = new float[2];
     private final ScaleGestureDetector scaleDetector;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -161,25 +160,30 @@ public class SketchView extends View {
     private final float pinchCancelDistPx;
     private final float holdMoveTolerancePx;
     private final float holdMinStrokePx;
-    private final float palmMaxMajorPx;
 
     private BubblePrefs.BoardMode boardMode = BubblePrefs.BoardMode.LIVE;
     private BubblePrefs.BoardPattern boardPattern = BubblePrefs.BoardPattern.DOTS;
     private Tool currentTool = Tool.PEN;
     private int selectedSwatchIndex = 0;
     private int thicknessIndex = 1;
-    private boolean palmGuardEnabled = true;
+    private boolean palmGuardEnabled = false;
 
     private OnHistoryChangeListener historyChangeListener;
     private OnTransformChangeListener transformChangeListener;
     private OnTextPlaceRequestListener textPlaceRequestListener;
 
-    // Active pointer & drawing state
+    // Touch state machine & stylus tracking
+    private int touchState = TOUCH_IDLE;
     private int activePointerId = MotionEvent.INVALID_POINTER_ID;
-    private boolean stylusActive = false;
+    private boolean stylusDown = false;
+    private long lastStylusEventTimeMs = 0L;
     private long strokeDownTimeMs = 0L;
     private float downScreenX = 0f;
     private float downScreenY = 0f;
+    private float prevFocusX = 0f;
+    private float prevFocusY = 0f;
+
+    // Active stroke data
     private Path activePath;
     private final List<PointF> activeSamples = new ArrayList<>();
     private float activeScreenLength = 0f;
@@ -197,7 +201,10 @@ public class SketchView extends View {
 
     // Hold-to-snap state
     private Tool snappedTool = null;
-    private float snapStartX, snapStartY, snapEndX, snapEndY;
+    private float snapStartX;
+    private float snapStartY;
+    private float snapEndX;
+    private float snapEndY;
     private final Runnable holdSnapRunnable = this::attemptHoldToSnap;
 
     // Text label drag state
@@ -208,12 +215,6 @@ public class SketchView extends View {
     private float textOrigY;
     private boolean textMoved = false;
 
-    // One-finger Hand/Pan & two-finger pinch/pan tracking
-    private boolean inMultiTouchGesture = false;
-    private float prevFocusX = 0f;
-    private float prevFocusY = 0f;
-    private boolean isHandPanning = false;
-
     public SketchView(Context context) {
         super(context);
 
@@ -222,10 +223,9 @@ public class SketchView extends View {
         minArrowLength = dp(5f);
         boxCornerRadius = dp(4f);
         exportPaddingPx = dp(EXPORT_PADDING_DP);
-        pinchCancelDistPx = dp(10f);
+        pinchCancelDistPx = dp(PINCH_CANCEL_DIST_DP);
         holdMoveTolerancePx = dp(HOLD_MOVE_TOLERANCE_DP);
         holdMinStrokePx = dp(HOLD_MIN_STROKE_DP);
-        palmMaxMajorPx = dp(PALM_MAX_MAJOR_DP);
 
         drawPaint.setStyle(Paint.Style.STROKE);
         drawPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -245,7 +245,7 @@ public class SketchView extends View {
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
-                if (isLiveMode() || stylusActive) {
+                if (touchState != TOUCH_PAN_ZOOM || isLiveMode()) {
                     return false;
                 }
                 cancelTransformAnimator();
@@ -258,7 +258,6 @@ public class SketchView extends View {
                 panX = fx - (fx - panX) * appliedFactor;
                 panY = fy - (fy - panY) * appliedFactor;
                 zoomScale = newScale;
-                rebuildMatrix();
                 notifyTransformChanged();
                 invalidate();
                 return true;
@@ -268,6 +267,15 @@ public class SketchView extends View {
         setFocusable(true);
         setClickable(true);
         setBackgroundColor(Color.TRANSPARENT);
+    }
+
+    // Direct screen <-> world coordinate conversion (no mutable matrix inversions)
+    private float toWorldX(float sx) {
+        return isLiveMode() ? sx : (sx - panX) / zoomScale;
+    }
+
+    private float toWorldY(float sy) {
+        return isLiveMode() ? sy : (sy - panY) / zoomScale;
     }
 
     public boolean isLiveMode() {
@@ -414,10 +422,6 @@ public class SketchView extends View {
         invalidate();
     }
 
-    /**
-     * Smoothly fits and centers all drawn strokes/labels into view,
-     * or resets to 100% at origin if canvas is empty.
-     */
     public void fitContentOrReset() {
         if (isLiveMode()) {
             resetLiveIdentityTransform();
@@ -458,7 +462,6 @@ public class SketchView extends View {
         panX = cx - (cx - panX) * applied;
         panY = cy - (cy - panY) * applied;
         zoomScale = newScale;
-        rebuildMatrix();
         notifyTransformChanged();
         invalidate();
     }
@@ -477,7 +480,6 @@ public class SketchView extends View {
             zoomScale = startZ + (targetZoom - startZ) * t;
             panX = startX + (targetPanX - startX) * t;
             panY = startY + (targetPanY - startY) * t;
-            rebuildMatrix();
             notifyTransformChanged();
             invalidate();
         });
@@ -543,10 +545,6 @@ public class SketchView extends View {
         super.onDetachedFromWindow();
     }
 
-    /**
-     * Renders ONLY ink/text/eraser strokes onto a transparent ARGB_8888 bitmap
-     * matching this view's exact screen dimensions for Live screenshot compositing.
-     */
     public Bitmap exportInkOnlyBitmap() {
         int viewW = getWidth();
         int viewH = getHeight();
@@ -570,10 +568,6 @@ public class SketchView extends View {
         return bitmap;
     }
 
-    /**
-     * Exports a tight world-coordinate auto-cropped PNG (48dp padding),
-     * auto-scaled so the longest side caps safely at 2400px (sharp, zero OOM).
-     */
     public Bitmap exportToBitmap() {
         RectF bounds = computeContentBounds();
         float worldL;
@@ -589,15 +583,12 @@ public class SketchView extends View {
             worldR = bounds.right + worldPad;
             worldB = bounds.bottom + worldPad;
         } else {
-            // Blank board: export visible viewport
             float vw = Math.max(1, getWidth());
             float vh = Math.max(1, getHeight());
-            mapScreenToWorld(0f, 0f);
-            worldL = ptScratch[0];
-            worldT = ptScratch[1];
-            mapScreenToWorld(vw, vh);
-            worldR = ptScratch[0];
-            worldB = ptScratch[1];
+            worldL = toWorldX(0f);
+            worldT = toWorldY(0f);
+            worldR = toWorldX(vw);
+            worldB = toWorldY(vh);
         }
 
         float rawW = Math.max(1f, worldR - worldL);
@@ -613,15 +604,13 @@ public class SketchView extends View {
         Canvas canvas = new Canvas(bitmap);
         canvas.drawColor(bgColor);
 
-        canvas.save();
-        canvas.scale(exportScale, exportScale);
-        canvas.translate(-worldL, -worldT);
-
         if (!isLiveMode() && boardPattern != BubblePrefs.BoardPattern.NONE) {
+            canvas.save();
+            canvas.scale(exportScale, exportScale);
+            canvas.translate(-worldL, -worldT);
             drawBoardPattern(canvas, worldL, worldT, worldR, worldB, boardMode.patternColor, exportScale);
+            canvas.restore();
         }
-
-        canvas.restore();
 
         int layerId = canvas.saveLayer(0f, 0f, outW, outH, null);
         canvas.save();
@@ -775,42 +764,46 @@ public class SketchView extends View {
         }
 
         if (isLiveMode()) {
-            int layerId = canvas.saveLayer(0f, 0f, viewW, viewH, null);
+            zoomScale = 1.0f;
+            panX = 0f;
+            panY = 0f;
+            int layer = canvas.saveLayer(0f, 0f, viewW, viewH, null);
             for (Stroke stroke : strokes) {
                 drawStroke(canvas, stroke);
             }
             drawActiveStroke(canvas);
-            canvas.restoreToCount(layerId);
+            canvas.restoreToCount(layer);
             return;
         }
 
-        // True unbounded infinite board background — zero margins or black bars ever
+        // 1. Full-bleed board background color across 0..viewW, 0..viewH
         canvas.drawColor(boardMode.bgColor);
 
+        // 2. Infinite tiled patterns across visible world bounds
         if (boardPattern != BubblePrefs.BoardPattern.NONE) {
-            mapScreenToWorld(0f, 0f);
-            float wL = ptScratch[0];
-            float wT = ptScratch[1];
-            mapScreenToWorld(viewW, viewH);
-            float wR = ptScratch[0];
-            float wB = ptScratch[1];
+            float wL = toWorldX(0f);
+            float wT = toWorldY(0f);
+            float wR = toWorldX(viewW);
+            float wB = toWorldY(viewH);
 
             canvas.save();
-            canvas.concat(displayMatrix);
+            canvas.translate(panX, panY);
+            canvas.scale(zoomScale, zoomScale);
             drawBoardPattern(canvas, wL, wT, wR, wB, boardMode.patternColor, zoomScale);
             canvas.restore();
         }
 
-        // Viewport-sized isolated layer so ERASER removes only ink without touching board/grid
-        int layerId = canvas.saveLayer(0f, 0f, viewW, viewH, null);
+        // 3. saveLayer in SCREEN coordinates FIRST, then translate/scale inside it
+        int layer = canvas.saveLayer(0f, 0f, viewW, viewH, null);
         canvas.save();
-        canvas.concat(displayMatrix);
+        canvas.translate(panX, panY);
+        canvas.scale(zoomScale, zoomScale);
         for (Stroke stroke : strokes) {
             drawStroke(canvas, stroke);
         }
         drawActiveStroke(canvas);
         canvas.restore();
-        canvas.restoreToCount(layerId);
+        canvas.restoreToCount(layer);
     }
 
     private void drawBoardPattern(Canvas canvas, float left, float top, float right, float bottom,
@@ -948,7 +941,7 @@ public class SketchView extends View {
     }
 
     private void drawActiveStroke(Canvas canvas) {
-        if (activePointerId == MotionEvent.INVALID_POINTER_ID || inMultiTouchGesture || isHandPanning) {
+        if (touchState != TOUCH_DRAW || activePointerId == MotionEvent.INVALID_POINTER_ID) {
             return;
         }
         int inkColor = getCurrentInkColor();
@@ -1101,34 +1094,36 @@ public class SketchView extends View {
         canvas.drawPath(arrowHeadPath, fillPaint);
     }
 
-    private boolean isPalmContact(MotionEvent event, int index) {
-        if (!palmGuardEnabled) {
+    private boolean isStylusPriorityBlockingFinger(int toolType) {
+        if (!palmGuardEnabled || toolType != MotionEvent.TOOL_TYPE_FINGER) {
             return false;
         }
-        if (event.getToolType(index) != MotionEvent.TOOL_TYPE_FINGER) {
-            return false;
-        }
-        float touchMajor = event.getTouchMajor(index);
-        float size = event.getSize(index);
-        return (touchMajor > palmMaxMajorPx) || (size > PALM_MAX_SIZE);
+        return stylusDown
+                || (lastStylusEventTimeMs > 0L
+                && (SystemClock.uptimeMillis() - lastStylusEventTimeMs) <= STYLUS_PRIORITY_COOLDOWN_MS);
+    }
+
+    private boolean isOsCanceledFlagSet(MotionEvent event) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         int actionIdx = event.getActionIndex();
+        int actionToolType = event.getToolType(actionIdx);
         int pointerCount = event.getPointerCount();
 
-        // Hardware stylus priority: while stylus is down, ignore concurrent finger touches
-        if (action == MotionEvent.ACTION_DOWN) {
-            stylusActive = (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS);
-        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (event.getToolType(actionIdx) == MotionEvent.TOOL_TYPE_STYLUS) {
-                stylusActive = true;
+        if (actionToolType == MotionEvent.TOOL_TYPE_STYLUS) {
+            lastStylusEventTimeMs = SystemClock.uptimeMillis();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                stylusDown = true;
             }
         }
 
-        if (!isLiveMode() && !stylusActive) {
+        // Only run ScaleGestureDetector while explicitly in TOUCH_PAN_ZOOM on non-Live boards
+        if (touchState == TOUCH_PAN_ZOOM && !isLiveMode() && pointerCount >= 2) {
             scaleDetector.onTouchEvent(event);
         }
 
@@ -1137,12 +1132,11 @@ public class SketchView extends View {
                 cancelTransformAnimator();
                 handler.removeCallbacks(holdSnapRunnable);
                 snappedTool = null;
-                inMultiTouchGesture = false;
-                isHandPanning = false;
                 draggingTextIndex = -1;
                 textMoved = false;
 
-                if (isPalmContact(event, 0)) {
+                if (isStylusPriorityBlockingFinger(actionToolType)) {
+                    touchState = TOUCH_IDLE;
                     activePointerId = MotionEvent.INVALID_POINTER_ID;
                     return true;
                 }
@@ -1152,16 +1146,17 @@ public class SketchView extends View {
                 downScreenX = event.getX(0);
                 downScreenY = event.getY(0);
 
+                // Single-finger pan ONLY when Hand tool is explicitly selected
                 if (currentTool == Tool.HAND && !isLiveMode()) {
-                    isHandPanning = true;
+                    touchState = TOUCH_PAN_ZOOM;
                     prevFocusX = downScreenX;
                     prevFocusY = downScreenY;
                     return true;
                 }
 
-                mapScreenToWorld(downScreenX, downScreenY);
-                startX = ptScratch[0];
-                startY = ptScratch[1];
+                touchState = TOUCH_DRAW;
+                startX = toWorldX(downScreenX);
+                startY = toWorldY(downScreenY);
                 lastX = startX;
                 lastY = startY;
                 currentX = startX;
@@ -1206,21 +1201,17 @@ public class SketchView extends View {
             case MotionEvent.ACTION_POINTER_DOWN: {
                 handler.removeCallbacks(holdSnapRunnable);
 
-                // If active stylus is writing, ignore resting palm/finger touches completely
-                if (stylusActive && event.getToolType(actionIdx) == MotionEvent.TOOL_TYPE_FINGER) {
+                // While active stylus is down, ignore concurrent finger touches
+                if (stylusDown && actionToolType == MotionEvent.TOOL_TYPE_FINGER) {
                     return true;
                 }
 
-                // Software Palm Guard: if an oversized palm blob lands right after a brief stroke, cancel it
-                if (isPalmContact(event, actionIdx)) {
-                    long elapsed = SystemClock.uptimeMillis() - strokeDownTimeMs;
-                    if (elapsed < PALM_CANCEL_WINDOW_MS) {
-                        cancelActiveStroke();
-                    }
+                if (isLiveMode()) {
+                    // Live mode stays locked at 1.0x (no pinch/pan)
                     return true;
                 }
 
-                if (!isLiveMode() && pointerCount >= 2 && !stylusActive) {
+                if (touchState == TOUCH_DRAW && pointerCount >= 2) {
                     long elapsed = SystemClock.uptimeMillis() - strokeDownTimeMs;
                     float movedDist = (float) Math.hypot(
                             event.getX(0) - downScreenX,
@@ -1228,70 +1219,75 @@ public class SketchView extends View {
                     );
                     if (elapsed < PINCH_CANCEL_WINDOW_MS || movedDist < pinchCancelDistPx) {
                         cancelActiveStroke();
-                    } else if (!isHandPanning && draggingTextIndex < 0) {
+                    } else if (currentTool != Tool.TEXT) {
                         commitActiveStroke();
+                    } else if (draggingTextIndex >= 0) {
+                        if (!textMoved && !undoStack.isEmpty()) {
+                            undoStack.pop();
+                        }
+                        draggingTextIndex = -1;
+                        textMoved = false;
                     }
-                    inMultiTouchGesture = true;
-                    isHandPanning = false;
-                    prevFocusX = (event.getX(0) + event.getX(1)) * 0.5f;
-                    prevFocusY = (event.getY(0) + event.getY(1)) * 0.5f;
-                    return true;
                 }
+
+                touchState = TOUCH_PAN_ZOOM;
+                prevFocusX = (event.getX(0) + event.getX(1)) * 0.5f;
+                prevFocusY = (event.getY(0) + event.getY(1)) * 0.5f;
+                scaleDetector.onTouchEvent(event);
                 return true;
             }
 
             case MotionEvent.ACTION_MOVE: {
-                if (inMultiTouchGesture && !isLiveMode() && !stylusActive && pointerCount >= 2) {
-                    float fx = (event.getX(0) + event.getX(1)) * 0.5f;
-                    float fy = (event.getY(0) + event.getY(1)) * 0.5f;
-                    panX += (fx - prevFocusX);
-                    panY += (fy - prevFocusY);
-                    prevFocusX = fx;
-                    prevFocusY = fy;
-                    rebuildMatrix();
-                    notifyTransformChanged();
-                    invalidate();
+                if (touchState == TOUCH_PAN_ZOOM) {
+                    if (isLiveMode()) {
+                        return true;
+                    }
+                    if (pointerCount >= 2) {
+                        float fx = (event.getX(0) + event.getX(1)) * 0.5f;
+                        float fy = (event.getY(0) + event.getY(1)) * 0.5f;
+                        panX += (fx - prevFocusX);
+                        panY += (fy - prevFocusY);
+                        prevFocusX = fx;
+                        prevFocusY = fy;
+                        notifyTransformChanged();
+                        invalidate();
+                    } else if (currentTool == Tool.HAND) {
+                        int idx = event.findPointerIndex(activePointerId);
+                        if (idx >= 0) {
+                            float sx = event.getX(idx);
+                            float sy = event.getY(idx);
+                            panX += (sx - prevFocusX);
+                            panY += (sy - prevFocusY);
+                            prevFocusX = sx;
+                            prevFocusY = sy;
+                            notifyTransformChanged();
+                            invalidate();
+                        }
+                    }
                     return true;
                 }
 
-                if (inMultiTouchGesture) {
+                if (touchState != TOUCH_DRAW) {
                     return true;
                 }
 
-                int index = event.findPointerIndex(activePointerId);
-                if (index < 0) {
+                int idx = event.findPointerIndex(activePointerId);
+                if (idx < 0) {
                     return true;
                 }
-
-                if (isHandPanning && !isLiveMode()) {
-                    float sx = event.getX(index);
-                    float sy = event.getY(index);
-                    panX += (sx - prevFocusX);
-                    panY += (sy - prevFocusY);
-                    prevFocusX = sx;
-                    prevFocusY = sy;
-                    rebuildMatrix();
-                    notifyTransformChanged();
-                    invalidate();
-                    return true;
-                }
-
-                float sx = event.getX(index);
-                float sy = event.getY(index);
-                mapScreenToWorld(sx, sy);
-                float x = ptScratch[0];
-                float y = ptScratch[1];
 
                 if (currentTool == Tool.TEXT) {
+                    float sx = event.getX(idx);
+                    float sy = event.getY(idx);
+                    float wx = toWorldX(sx);
+                    float wy = toWorldY(sy);
                     if (draggingTextIndex >= 0 && draggingTextIndex < strokes.size()) {
-                        float dx = x - textDragStartX;
-                        float dy = y - textDragStartY;
                         if (Math.hypot(sx - downScreenX, sy - downScreenY) > dp(4f)) {
                             textMoved = true;
                         }
                         Stroke orig = strokes.get(draggingTextIndex);
-                        float nx = textOrigX + dx;
-                        float ny = textOrigY + dy;
+                        float nx = textOrigX + (wx - textDragStartX);
+                        float ny = textOrigY + (wy - textDragStartY);
                         strokes.set(draggingTextIndex, new Stroke(
                                 Tool.TEXT, orig.color, orig.strokeWidth, null,
                                 nx, ny, nx, ny, false, orig.text
@@ -1302,134 +1298,168 @@ public class SketchView extends View {
                 }
 
                 if (snappedTool != null) {
-                    // Already snapped during hold; keep preview steady cleanly
                     return true;
                 }
 
                 if (isFreehandTool(currentTool)) {
-                    float segScreenDist = (float) Math.hypot(sx - lastSampleScreenX, sy - lastSampleScreenY);
-                    if (segScreenDist >= 1.5f && activePath != null) {
-                        float midX = (lastX + x) * 0.5f;
-                        float midY = (lastY + y) * 0.5f;
-                        activePath.quadTo(lastX, lastY, midX, midY);
-                        lastX = x;
-                        lastY = y;
-                        activeMoved = true;
-                        activeScreenLength += segScreenDist;
-                        lastSampleScreenX = sx;
-                        lastSampleScreenY = sy;
-                        activeSamples.add(new PointF(x, y));
-                    }
-
-                    if (currentTool == Tool.PEN) {
-                        float holdDrift = (float) Math.hypot(sx - holdAnchorScreenX, sy - holdAnchorScreenY);
-                        if (holdDrift > holdMoveTolerancePx) {
-                            holdAnchorScreenX = sx;
-                            holdAnchorScreenY = sy;
-                            handler.removeCallbacks(holdSnapRunnable);
-                            handler.postDelayed(holdSnapRunnable, HOLD_SNAP_DELAY_MS);
-                        }
-                    }
-                } else {
-                    if (Math.hypot(x - startX, y - startY) >= 2.0f) {
-                        activeMoved = true;
+                    // Consume batched historical points for silky-smooth curves
+                    int historySize = event.getHistorySize();
+                    for (int h = 0; h < historySize; h++) {
+                        appendFreehandPoint(
+                                event.getHistoricalX(idx, h),
+                                event.getHistoricalY(idx, h)
+                        );
                     }
                 }
 
-                currentX = x;
-                currentY = y;
+                float sx = event.getX(idx);
+                float sy = event.getY(idx);
+                if (isFreehandTool(currentTool)) {
+                    appendFreehandPoint(sx, sy);
+                } else {
+                    float wx = toWorldX(sx);
+                    float wy = toWorldY(sy);
+                    if (Math.hypot(wx - startX, wy - startY) >= 2.0f) {
+                        activeMoved = true;
+                    }
+                    currentX = wx;
+                    currentY = wy;
+                }
+
                 invalidate();
                 return true;
             }
 
             case MotionEvent.ACTION_POINTER_UP: {
                 handler.removeCallbacks(holdSnapRunnable);
-                if (inMultiTouchGesture) {
-                    if (pointerCount <= 2) {
-                        return true;
+                if (actionToolType == MotionEvent.TOOL_TYPE_STYLUS) {
+                    stylusDown = false;
+                    lastStylusEventTimeMs = SystemClock.uptimeMillis();
+                }
+
+                // Official OS Palm Rollback (API 33+): cancel pointer flagged by OS as palm
+                boolean osCanceled = isOsCanceledFlagSet(event);
+                int liftedId = event.getPointerId(actionIdx);
+
+                if (touchState == TOUCH_DRAW && liftedId == activePointerId) {
+                    if (osCanceled) {
+                        cancelActiveStroke();
+                    } else {
+                        currentX = toWorldX(event.getX(actionIdx));
+                        currentY = toWorldY(event.getY(actionIdx));
+                        commitActiveStroke();
                     }
-                    int upIdx = event.getActionIndex();
-                    int a = (upIdx == 0) ? 1 : 0;
-                    int b = (upIdx <= 1) ? 2 : 1;
-                    prevFocusX = (event.getX(a) + event.getX(b)) * 0.5f;
-                    prevFocusY = (event.getY(a) + event.getY(b)) * 0.5f;
+                    touchState = TOUCH_IDLE;
                     return true;
                 }
-                if (event.getPointerId(actionIdx) == activePointerId) {
-                    if (event.getToolType(actionIdx) == MotionEvent.TOOL_TYPE_STYLUS) {
-                        stylusActive = false;
-                    }
-                    mapScreenToWorld(event.getX(actionIdx), event.getY(actionIdx));
-                    currentX = ptScratch[0];
-                    currentY = ptScratch[1];
-                    commitActiveStroke();
+
+                if (touchState == TOUCH_PAN_ZOOM && pointerCount >= 3) {
+                    int a = (actionIdx == 0) ? 1 : 0;
+                    int b = (actionIdx <= 1) ? 2 : 1;
+                    prevFocusX = (event.getX(a) + event.getX(b)) * 0.5f;
+                    prevFocusY = (event.getY(a) + event.getY(b)) * 0.5f;
                 }
                 return true;
             }
 
             case MotionEvent.ACTION_UP: {
                 handler.removeCallbacks(holdSnapRunnable);
-                if (inMultiTouchGesture) {
-                    inMultiTouchGesture = false;
-                    activePointerId = MotionEvent.INVALID_POINTER_ID;
-                    stylusActive = false;
-                    return true;
-                }
-                if (isHandPanning) {
-                    isHandPanning = false;
-                    activePointerId = MotionEvent.INVALID_POINTER_ID;
-                    stylusActive = false;
-                    return true;
-                }
-                if (currentTool == Tool.TEXT) {
-                    if (draggingTextIndex >= 0) {
-                        if (!textMoved && !undoStack.isEmpty()) {
-                            // No drag occurred: pop unused undo snapshot
-                            undoStack.pop();
-                        } else if (textMoved) {
-                            notifyHistoryChanged();
-                        }
-                        draggingTextIndex = -1;
-                        textMoved = false;
-                    } else if (activePointerId != MotionEvent.INVALID_POINTER_ID
-                            && textPlaceRequestListener != null) {
-                        textPlaceRequestListener.onRequestTextAt(startX, startY);
-                    }
-                    activePointerId = MotionEvent.INVALID_POINTER_ID;
-                    stylusActive = false;
-                    return true;
+                if (actionToolType == MotionEvent.TOOL_TYPE_STYLUS) {
+                    stylusDown = false;
+                    lastStylusEventTimeMs = SystemClock.uptimeMillis();
                 }
 
-                int index = event.findPointerIndex(activePointerId);
-                if (index >= 0) {
-                    mapScreenToWorld(event.getX(index), event.getY(index));
-                    currentX = ptScratch[0];
-                    currentY = ptScratch[1];
+                if (touchState == TOUCH_DRAW) {
+                    if (currentTool == Tool.TEXT) {
+                        if (draggingTextIndex >= 0) {
+                            if (!textMoved && !undoStack.isEmpty()) {
+                                undoStack.pop();
+                            } else if (textMoved) {
+                                notifyHistoryChanged();
+                            }
+                            draggingTextIndex = -1;
+                            textMoved = false;
+                        } else if (activePointerId != MotionEvent.INVALID_POINTER_ID
+                                && textPlaceRequestListener != null) {
+                            textPlaceRequestListener.onRequestTextAt(startX, startY);
+                        }
+                    } else {
+                        int idx = event.findPointerIndex(activePointerId);
+                        if (idx >= 0) {
+                            currentX = toWorldX(event.getX(idx));
+                            currentY = toWorldY(event.getY(idx));
+                        }
+                        commitActiveStroke();
+                    }
                 }
-                commitActiveStroke();
-                stylusActive = false;
+
+                touchState = TOUCH_IDLE;
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
+                stylusDown = false;
                 return true;
             }
 
-            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_CANCEL: {
                 handler.removeCallbacks(holdSnapRunnable);
-                inMultiTouchGesture = false;
-                isHandPanning = false;
-                stylusActive = false;
-                draggingTextIndex = -1;
-                textMoved = false;
+                if (draggingTextIndex >= 0) {
+                    if (!undoStack.isEmpty()) {
+                        strokes.clear();
+                        strokes.addAll(undoStack.pop());
+                    }
+                    draggingTextIndex = -1;
+                    textMoved = false;
+                }
                 cancelActiveStroke();
+                touchState = TOUCH_IDLE;
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
+                stylusDown = false;
                 return true;
+            }
 
             default:
                 return super.onTouchEvent(event);
         }
     }
 
+    private void appendFreehandPoint(float sx, float sy) {
+        float wx = toWorldX(sx);
+        float wy = toWorldY(sy);
+        float segScreenDist = (float) Math.hypot(sx - lastSampleScreenX, sy - lastSampleScreenY);
+
+        if (segScreenDist >= 1.2f && activePath != null) {
+            float midX = (lastX + wx) * 0.5f;
+            float midY = (lastY + wy) * 0.5f;
+            activePath.quadTo(lastX, lastY, midX, midY);
+            lastX = wx;
+            lastY = wy;
+            activeMoved = true;
+            activeScreenLength += segScreenDist;
+            lastSampleScreenX = sx;
+            lastSampleScreenY = sy;
+            activeSamples.add(new PointF(wx, wy));
+        }
+
+        currentX = wx;
+        currentY = wy;
+
+        if (currentTool == Tool.PEN && snappedTool == null) {
+            float holdDrift = (float) Math.hypot(sx - holdAnchorScreenX, sy - holdAnchorScreenY);
+            if (holdDrift > holdMoveTolerancePx) {
+                holdAnchorScreenX = sx;
+                holdAnchorScreenY = sy;
+                handler.removeCallbacks(holdSnapRunnable);
+                handler.postDelayed(holdSnapRunnable, HOLD_SNAP_DELAY_MS);
+            }
+        }
+    }
+
     private void attemptHoldToSnap() {
-        if (currentTool != Tool.PEN || activePointerId == MotionEvent.INVALID_POINTER_ID
-                || snappedTool != null || activeScreenLength < holdMinStrokePx
-                || activeSamples.size() < 5) {
+        if (touchState != TOUCH_DRAW
+                || currentTool != Tool.PEN
+                || activePointerId == MotionEvent.INVALID_POINTER_ID
+                || snappedTool != null
+                || activeScreenLength < holdMinStrokePx
+                || activeSamples.size() < 6) {
             return;
         }
 
@@ -1439,9 +1469,9 @@ public class SketchView extends View {
         float dy = last.y - first.y;
         float chordLen = (float) Math.hypot(dx, dy);
 
-        // 1. Check for straight Line
+        // 1. Check straight Line
         float lineTolWorld = Math.max(dp(12f) / Math.max(0.25f, zoomScale), chordLen * 0.10f);
-        if (chordLen > (dp(35f) / Math.max(0.25f, zoomScale))) {
+        if (chordLen > (dp(50f) / Math.max(0.25f, zoomScale))) {
             float maxPerp = 0f;
             for (PointF p : activeSamples) {
                 float perp = Math.abs(dy * p.x - dx * p.y + last.x * first.y - last.y * first.x) / chordLen;
@@ -1461,7 +1491,7 @@ public class SketchView extends View {
             }
         }
 
-        // 2. Check for closed / looped Circle / Oval
+        // 2. Check closed / looped Circle / Oval
         float minX = Float.MAX_VALUE;
         float maxX = -Float.MAX_VALUE;
         float minY = Float.MAX_VALUE;
@@ -1475,7 +1505,7 @@ public class SketchView extends View {
         float bw = maxX - minX;
         float bh = maxY - minY;
         float maxDim = Math.max(bw, bh);
-        if (bw > 8f && bh > 8f && chordLen <= maxDim * 0.38f) {
+        if (bw > 10f && bh > 10f && chordLen <= maxDim * 0.35f) {
             float cx = (minX + maxX) * 0.5f;
             float cy = (minY + maxY) * 0.5f;
             float rx = bw * 0.5f;
@@ -1486,8 +1516,7 @@ public class SketchView extends View {
                 double ny = (p.y - cy) / ry;
                 errSum += Math.abs(Math.sqrt(nx * nx + ny * ny) - 1.0);
             }
-            double meanErr = errSum / activeSamples.size();
-            if (meanErr <= 0.25) {
+            if ((errSum / activeSamples.size()) <= 0.24) {
                 snappedTool = Tool.CIRCLE;
                 snapStartX = minX;
                 snapStartY = minY;
@@ -1598,32 +1627,11 @@ public class SketchView extends View {
         invalidate();
     }
 
-    private void mapScreenToWorld(float sx, float sy) {
-        if (isLiveMode()) {
-            ptScratch[0] = sx;
-            ptScratch[1] = sy;
-            return;
-        }
-        ptScratch[0] = sx;
-        ptScratch[1] = sy;
-        displayMatrix.invert(inverseMatrix);
-        inverseMatrix.mapPoints(ptScratch);
-    }
-
     private void resetLiveIdentityTransform() {
         cancelTransformAnimator();
         zoomScale = 1.0f;
         panX = 0f;
         panY = 0f;
-        displayMatrix.reset();
-        inverseMatrix.reset();
-    }
-
-    private void rebuildMatrix() {
-        displayMatrix.reset();
-        displayMatrix.postScale(zoomScale, zoomScale);
-        displayMatrix.postTranslate(panX, panY);
-        displayMatrix.invert(inverseMatrix);
     }
 
     private void notifyTransformChanged() {

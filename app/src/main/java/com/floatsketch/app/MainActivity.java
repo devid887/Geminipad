@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
         header.addView(title);
 
         TextView versionPill = new TextView(this);
-        versionPill.setText("4.5");
+        versionPill.setText("4.5.1");
         versionPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         versionPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         versionPill.setTextColor(TEXT_SECONDARY);
@@ -424,7 +424,7 @@ public class MainActivity extends Activity {
         // Palm Guard switch (hybrid palm rejection for Tab A8 & stylus tablets)
         LinearLayout palmRow = makeSwitchRow(
                 "Palm Guard",
-                "Filters accidental palm touches on tablets",
+                "Prioritizes active stylus & OS palm rollback",
                 prefs.isPalmGuardEnabled(),
                 (buttonView, checked) -> {
                     prefs.setPalmGuardEnabled(checked);
