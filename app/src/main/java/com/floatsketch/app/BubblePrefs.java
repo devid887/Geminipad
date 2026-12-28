@@ -135,6 +135,10 @@ public final class BubblePrefs {
         }
     }
 
+    public static final float MIN_WRIST_REST_FRACTION = 0.15f;
+    public static final float MAX_WRIST_REST_FRACTION = 0.50f;
+    public static final float DEFAULT_WRIST_REST_FRACTION = 0.24f;
+
     private static final String KEY_STYLE = "style";
     private static final String KEY_COLOR_HEX = "colorHex";
     private static final String KEY_SIZE_DP = "sizeDp";
@@ -143,6 +147,9 @@ public final class BubblePrefs {
     private static final String KEY_DEFAULT_BOARD_MODE = "defaultBoardMode";
     private static final String KEY_LEGACY_CANVAS_MODE = "defaultCanvasMode";
     private static final String KEY_DEFAULT_PATTERN = "defaultBoardPattern";
+    private static final String KEY_PALM_GUARD = "palmGuard";
+    private static final String KEY_WRIST_REST_ENABLED = "wristRestEnabled";
+    private static final String KEY_WRIST_REST_FRACTION = "wristRestFraction";
 
     private final SharedPreferences prefs;
 
@@ -221,6 +228,32 @@ public final class BubblePrefs {
     public void setDefaultBoardPattern(BoardPattern pattern) {
         BoardPattern safe = (pattern != null) ? pattern : BoardPattern.DOTS;
         prefs.edit().putString(KEY_DEFAULT_PATTERN, safe.name()).apply();
+    }
+
+    public boolean isPalmGuardEnabled() {
+        return prefs.getBoolean(KEY_PALM_GUARD, true);
+    }
+
+    public void setPalmGuardEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_PALM_GUARD, enabled).apply();
+    }
+
+    public boolean isWristRestEnabled() {
+        return prefs.getBoolean(KEY_WRIST_REST_ENABLED, false);
+    }
+
+    public void setWristRestEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_WRIST_REST_ENABLED, enabled).apply();
+    }
+
+    public float getWristRestFraction() {
+        float val = prefs.getFloat(KEY_WRIST_REST_FRACTION, DEFAULT_WRIST_REST_FRACTION);
+        return Math.max(MIN_WRIST_REST_FRACTION, Math.min(MAX_WRIST_REST_FRACTION, val));
+    }
+
+    public void setWristRestFraction(float fraction) {
+        float clamped = Math.max(MIN_WRIST_REST_FRACTION, Math.min(MAX_WRIST_REST_FRACTION, fraction));
+        prefs.edit().putFloat(KEY_WRIST_REST_FRACTION, clamped).apply();
     }
 
     public String getColorDisplayName() {

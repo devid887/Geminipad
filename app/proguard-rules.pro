@@ -5,6 +5,7 @@
 -keep public class com.floatsketch.app.CapturePermissionActivity { *; }
 -keep public class com.floatsketch.app.OverlayService { *; }
 -keep public class com.floatsketch.app.ScreenCaptureService { *; }
+-keep public class com.floatsketch.app.FloatSketchTileService { *; }
 -keep public class androidx.core.content.FileProvider { *; }
 
 # Keep public View constructors for framework stability

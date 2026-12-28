@@ -40,15 +40,14 @@ import java.util.EnumMap;
 import java.util.Map;
 
 /**
- * Calm Matte Studio dashboard for FloatSketch v4.0 Release Candidate.
- * Brand-independent, tapjacking-protected (setFilterTouchesWhenObscured),
- * pure Java UI with zero XML layouts.
+ * Calm Matte Studio dashboard for FloatSketch v4.5 Pre-Release.
+ * Responsive 2-column layout on wide screens (screenWidthDp >= 600) and
+ * centered single-column (max 560dp) on phones.
  */
 public class MainActivity extends Activity {
 
-    private static final int REQ_POST_NOTIFICATIONS = 401;
+    private static final int REQ_POST_NOTIFICATIONS = 451;
 
-    // Calm Matte Studio palette
     private static final int BG_CHARCOAL = 0xFF0E0E10;
     private static final int CARD_GRAPHITE = 0xFF17171A;
     private static final int CARD_BORDER = 0xFF26262B;
@@ -85,6 +84,7 @@ public class MainActivity extends Activity {
     private TextView sizeReadoutPill;
     private TextView alphaReadoutPill;
     private Switch autoDimSwitch;
+    private Switch palmGuardSwitch;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -98,7 +98,6 @@ public class MainActivity extends Activity {
         controller.setAppearanceLightNavigationBars(false);
 
         View rootView = buildContentView();
-        // Security hardening: prevent tapjacking overlays from obscuring controls
         rootView.setFilterTouchesWhenObscured(true);
         setContentView(rootView);
 
@@ -139,24 +138,91 @@ public class MainActivity extends Activity {
         scrollView.setFillViewport(true);
         scrollView.setVerticalScrollBarEnabled(false);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(18), dp(18), dp(30));
+        FrameLayout outer = new FrameLayout(this);
 
-        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+        boolean wideScreen = getResources().getConfiguration().screenWidthDp >= 600;
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(18), dp(20), dp(30));
+
+        FrameLayout.LayoutParams contentLp = new FrameLayout.LayoutParams(
+                wideScreen ? FrameLayout.LayoutParams.MATCH_PARENT : Math.min(dp(560), getResources().getDisplayMetrics().widthPixels),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
+        outer.addView(content, contentLp);
+
+        ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
             Insets bars = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
             );
             v.setPadding(
-                    dp(18) + bars.left,
+                    dp(20) + bars.left,
                     dp(18) + bars.top,
-                    dp(18) + bars.right,
+                    dp(20) + bars.right,
                     dp(28) + bars.bottom
             );
             return insets;
         });
 
-        // Calm editorial header
+        // Header
+        content.addView(buildHeader(), matchWrap());
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Infinite floating canvas & quiet screen annotation");
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        subtitle.setTextColor(TEXT_SECONDARY);
+        LinearLayout.LayoutParams subLp = matchWrap();
+        subLp.topMargin = dp(4);
+        subLp.bottomMargin = dp(18);
+        content.addView(subtitle, subLp);
+
+        View previewCard = buildPreviewCard();
+        View permissionsCard = buildPermissionsCard();
+        View ctaButton = buildPrimaryCta();
+        View appearanceCard = buildAppearanceCard();
+        View boardCard = buildDefaultBoardCard();
+
+        if (wideScreen) {
+            // Balanced 2-column tablet / landscape studio layout
+            LinearLayout columns = new LinearLayout(this);
+            columns.setOrientation(LinearLayout.HORIZONTAL);
+            columns.setBaselineAligned(false);
+
+            LinearLayout leftCol = new LinearLayout(this);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.addView(previewCard, cardLp(14));
+            leftCol.addView(permissionsCard, cardLp(14));
+            leftCol.addView(ctaButton, matchWrap());
+
+            LinearLayout rightCol = new LinearLayout(this);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.addView(appearanceCard, cardLp(14));
+            rightCol.addView(boardCard, matchWrap());
+
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.44f);
+            leftLp.setMarginEnd(dp(16));
+            columns.addView(leftCol, leftLp);
+
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.56f);
+            columns.addView(rightCol, rightLp);
+
+            content.addView(columns, matchWrap());
+        } else {
+            content.addView(previewCard, cardLp(14));
+            content.addView(appearanceCard, cardLp(14));
+            content.addView(boardCard, cardLp(14));
+            content.addView(permissionsCard, cardLp(18));
+            content.addView(ctaButton, matchWrap());
+        }
+
+        scrollView.addView(outer);
+        return scrollView;
+    }
+
+    private View buildHeader() {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -170,7 +236,7 @@ public class MainActivity extends Activity {
         header.addView(title);
 
         TextView versionPill = new TextView(this);
-        versionPill.setText("4.0 RC");
+        versionPill.setText("4.5");
         versionPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         versionPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         versionPill.setTextColor(TEXT_SECONDARY);
@@ -182,30 +248,10 @@ public class MainActivity extends Activity {
         );
         vp.setMarginStart(dp(10));
         header.addView(versionPill, vp);
-        root.addView(header, matchWrap());
+        return header;
+    }
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Quiet floating canvas & live screen annotation");
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        subtitle.setTextColor(TEXT_SECONDARY);
-        LinearLayout.LayoutParams subLp = matchWrap();
-        subLp.topMargin = dp(4);
-        subLp.bottomMargin = dp(18);
-        root.addView(subtitle, subLp);
-
-        // Hero Preview Stage
-        root.addView(buildPreviewCard(), cardLp(14));
-
-        // Bubble Appearance
-        root.addView(buildAppearanceCard(), cardLp(14));
-
-        // Default Board & Pattern
-        root.addView(buildDefaultBoardCard(), cardLp(14));
-
-        // Permissions
-        root.addView(buildPermissionsCard(), cardLp(18));
-
-        // Single full-width primary CTA
+    private View buildPrimaryCta() {
         primaryToggleBtn = new TextView(this);
         primaryToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         primaryToggleBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -214,10 +260,7 @@ public class MainActivity extends Activity {
         primaryToggleBtn.setClickable(true);
         primaryToggleBtn.setFocusable(true);
         primaryToggleBtn.setOnClickListener(v -> toggleOverlayService());
-        root.addView(primaryToggleBtn, matchWrap());
-
-        scrollView.addView(root);
-        return scrollView;
+        return primaryToggleBtn;
     }
 
     private View buildPreviewCard() {
@@ -239,7 +282,7 @@ public class MainActivity extends Activity {
         stage.setBackground(makeRect(STAGE_BG, dp(16), CARD_BORDER, dp(1)));
         LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(132)
+                dp(136)
         );
         stageLp.topMargin = dp(12);
         stage.setLayoutParams(stageLp);
@@ -279,7 +322,6 @@ public class MainActivity extends Activity {
         LinearLayout card = makeCard();
         card.addView(makeMicroHeader("BUBBLE APPEARANCE"));
 
-        // Segmented style control
         LinearLayout styleTrack = makeSegmentTrack(12);
         for (BubblePrefs.Style style : BubblePrefs.Style.values()) {
             TextView pill = makeSegmentPill(style.label);
@@ -292,7 +334,6 @@ public class MainActivity extends Activity {
         }
         card.addView(styleTrack, matchWrap());
 
-        // 8-swatch color header + 2x4 balanced grid
         LinearLayout colorHeader = new LinearLayout(this);
         colorHeader.setOrientation(LinearLayout.HORIZONTAL);
         colorHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -321,12 +362,7 @@ public class MainActivity extends Activity {
                 final String hex = BubblePrefs.COLOR_HEX_PRESETS[idx];
 
                 FrameLayout cell = new FrameLayout(this);
-                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(
-                        0,
-                        dp(42),
-                        1f
-                );
-                cell.setLayoutParams(cellLp);
+                cell.setLayoutParams(new LinearLayout.LayoutParams(0, dp(42), 1f));
 
                 View swatch = new View(this);
                 int size = dp(34);
@@ -344,7 +380,6 @@ public class MainActivity extends Activity {
             card.addView(row, rlp);
         }
 
-        // Size slider
         sizeReadoutPill = addSliderHeader(card, "Size", 16);
         SeekBar sizeSeek = makeCalmSeekBar(BubblePrefs.MAX_SIZE_DP - BubblePrefs.MIN_SIZE_DP);
         sizeSeek.setProgress(prefs.getSizeDp() - BubblePrefs.MIN_SIZE_DP);
@@ -359,7 +394,6 @@ public class MainActivity extends Activity {
         });
         card.addView(sizeSeek, matchWrap());
 
-        // Opacity slider
         alphaReadoutPill = addSliderHeader(card, "Opacity", 14);
         SeekBar alphaSeek = makeCalmSeekBar(BubblePrefs.MAX_ALPHA - BubblePrefs.MIN_ALPHA);
         alphaSeek.setProgress(prefs.getAlphaPercent() - BubblePrefs.MIN_ALPHA);
@@ -375,41 +409,66 @@ public class MainActivity extends Activity {
         card.addView(alphaSeek, matchWrap());
 
         // Auto-Dim switch
-        LinearLayout dimRow = new LinearLayout(this);
-        dimRow.setOrientation(LinearLayout.HORIZONTAL);
-        dimRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams drLp = matchWrap();
-        drLp.topMargin = dp(16);
-        dimRow.setLayoutParams(drLp);
+        LinearLayout dimRow = makeSwitchRow(
+                "Auto-Dim when idle",
+                "Softens to 40% after 3s of inactivity",
+                prefs.isAutoDim(),
+                (buttonView, checked) -> {
+                    prefs.setAutoDim(checked);
+                    onPrefsChanged();
+                }
+        );
+        autoDimSwitch = (Switch) dimRow.getChildAt(1);
+        card.addView(dimRow);
 
-        LinearLayout dimText = new LinearLayout(this);
-        dimText.setOrientation(LinearLayout.VERTICAL);
-        dimText.addView(makeRowTitle("Auto-Dim when idle"));
-        TextView dimSub = new TextView(this);
-        dimSub.setText("Softens to 40% after 3s of inactivity");
-        dimSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        dimSub.setTextColor(TEXT_SECONDARY);
-        dimText.addView(dimSub);
-        dimRow.addView(dimText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        // Palm Guard switch (hybrid palm rejection for Tab A8 & stylus tablets)
+        LinearLayout palmRow = makeSwitchRow(
+                "Palm Guard",
+                "Filters accidental palm touches on tablets",
+                prefs.isPalmGuardEnabled(),
+                (buttonView, checked) -> {
+                    prefs.setPalmGuardEnabled(checked);
+                    onPrefsChanged();
+                }
+        );
+        palmGuardSwitch = (Switch) palmRow.getChildAt(1);
+        card.addView(palmRow);
 
-        autoDimSwitch = new Switch(this);
-        autoDimSwitch.setChecked(prefs.isAutoDim());
-        autoDimSwitch.setThumbTintList(new ColorStateList(
+        return card;
+    }
+
+    private LinearLayout makeSwitchRow(String title, String subtitle, boolean checked,
+                                       Switch.OnCheckedChangeListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = dp(14);
+        row.setLayoutParams(lp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(makeRowTitle(title));
+        TextView sub = new TextView(this);
+        sub.setText(subtitle);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        sub.setTextColor(TEXT_SECONDARY);
+        textCol.addView(sub);
+        row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setThumbTintList(new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
                 new int[]{ALABASTER, 0xFF7B7B85}
         ));
-        autoDimSwitch.setTrackTintList(new ColorStateList(
+        sw.setTrackTintList(new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
                 new int[]{SAGE_MIST, 0xFF28282E}
         ));
-        autoDimSwitch.setOnCheckedChangeListener((buttonView, checked) -> {
-            prefs.setAutoDim(checked);
-            onPrefsChanged();
-        });
-        dimRow.addView(autoDimSwitch);
-        card.addView(dimRow);
-
-        return card;
+        sw.setOnCheckedChangeListener(listener);
+        row.addView(sw);
+        return row;
     }
 
     private View buildDefaultBoardCard() {
@@ -429,10 +488,7 @@ public class MainActivity extends Activity {
                 tile.setGravity(Gravity.CENTER_VERTICAL);
                 tile.setPadding(dp(9), dp(9), dp(9), dp(9));
                 LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                        0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        1f
-                );
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                 if (c < 2) {
                     tlp.setMarginEnd(dp(8));
                 }
@@ -472,7 +528,6 @@ public class MainActivity extends Activity {
             card.addView(row, rlp);
         }
 
-        // Default pattern row
         LinearLayout patternLabelRow = new LinearLayout(this);
         patternLabelRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams plLp = matchWrap();
@@ -623,17 +678,14 @@ public class MainActivity extends Activity {
                 colorSwatches[i].setScaleY(selected ? 1.14f : 1f);
             }
         }
-        if (colorNamePill != null) {
-            colorNamePill.setText(prefs.getColorDisplayName());
-        }
-        if (sizeReadoutPill != null) {
-            sizeReadoutPill.setText(prefs.getSizeDp() + " dp");
-        }
-        if (alphaReadoutPill != null) {
-            alphaReadoutPill.setText(prefs.getAlphaPercent() + "%");
-        }
+        if (colorNamePill != null) colorNamePill.setText(prefs.getColorDisplayName());
+        if (sizeReadoutPill != null) sizeReadoutPill.setText(prefs.getSizeDp() + " dp");
+        if (alphaReadoutPill != null) alphaReadoutPill.setText(prefs.getAlphaPercent() + "%");
         if (autoDimSwitch != null && autoDimSwitch.isChecked() != prefs.isAutoDim()) {
             autoDimSwitch.setChecked(prefs.isAutoDim());
+        }
+        if (palmGuardSwitch != null && palmGuardSwitch.isChecked() != prefs.isPalmGuardEnabled()) {
+            palmGuardSwitch.setChecked(prefs.isPalmGuardEnabled());
         }
     }
 
@@ -871,9 +923,6 @@ public class MainActivity extends Activity {
         ));
     }
 
-    /**
-     * Subtle warm dot-grid backdrop inside the Studio Preview hero stage.
-     */
     private static final class WarmDotBackdropView extends View {
         private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float spacingPx;

@@ -38,7 +38,10 @@ public class IconGlyphView extends View {
         SHAPES,
         EYE,
         MINUS,
-        PLUS
+        PLUS,
+        HAND,
+        TEXT,
+        SAVE
     }
 
     public static final int ACCENT_ALABASTER = 0xFFEDE9E0;
@@ -257,6 +260,15 @@ public class IconGlyphView extends View {
                 canvas.drawLine(cx - u * 0.68f, cy, cx + u * 0.68f, cy, strokePaint);
                 canvas.drawLine(cx, cy - u * 0.68f, cx, cy + u * 0.68f, strokePaint);
                 break;
+            case HAND:
+                drawHand(canvas, cx, cy, u);
+                break;
+            case TEXT:
+                drawText(canvas, cx, cy, u);
+                break;
+            case SAVE:
+                drawSave(canvas, cx, cy, u);
+                break;
         }
     }
 
@@ -449,6 +461,49 @@ public class IconGlyphView extends View {
         path.quadTo(cx, cy + u * 0.76f, cx - u * 0.88f, cy);
         canvas.drawPath(path, strokePaint);
         canvas.drawCircle(cx, cy, u * 0.23f, fillPaint);
+    }
+
+    private void drawHand(Canvas canvas, float cx, float cy, float u) {
+        // Minimal open palm silhouette for one-finger panning
+        path.reset();
+        path.moveTo(cx - u * 0.56f, cy + u * 0.20f);
+        path.lineTo(cx - u * 0.78f, cy - u * 0.14f);
+        path.quadTo(cx - u * 0.82f, cy - u * 0.34f, cx - u * 0.62f, cy - u * 0.30f);
+        path.lineTo(cx - u * 0.34f, cy + u * 0.04f);
+        path.lineTo(cx - u * 0.34f, cy - u * 0.64f);
+        path.quadTo(cx - u * 0.34f, cy - u * 0.82f, cx - u * 0.14f, cy - u * 0.82f);
+        path.lineTo(cx - u * 0.14f, cy - u * 0.76f);
+        path.quadTo(cx + u * 0.06f, cy - u * 0.90f, cx + u * 0.20f, cy - u * 0.72f);
+        path.quadTo(cx + u * 0.40f, cy - u * 0.84f, cx + u * 0.50f, cy - u * 0.60f);
+        path.lineTo(cx + u * 0.56f, cy - u * 0.14f);
+        path.quadTo(cx + u * 0.56f, cy + u * 0.78f, cx - u * 0.02f, cy + u * 0.80f);
+        path.quadTo(cx - u * 0.46f, cy + u * 0.80f, cx - u * 0.56f, cy + u * 0.20f);
+        canvas.drawPath(path, strokePaint);
+    }
+
+    private void drawText(Canvas canvas, float cx, float cy, float u) {
+        // Clean editorial capital T
+        canvas.drawLine(cx - u * 0.68f, cy - u * 0.64f, cx + u * 0.68f, cy - u * 0.64f, strokePaint);
+        canvas.drawLine(cx - u * 0.68f, cy - u * 0.64f, cx - u * 0.68f, cy - u * 0.42f, strokePaint);
+        canvas.drawLine(cx + u * 0.68f, cy - u * 0.64f, cx + u * 0.68f, cy - u * 0.42f, strokePaint);
+        canvas.drawLine(cx, cy - u * 0.64f, cx, cy + u * 0.72f, strokePaint);
+        canvas.drawLine(cx - u * 0.28f, cy + u * 0.72f, cx + u * 0.28f, cy + u * 0.72f, strokePaint);
+    }
+
+    private void drawSave(Canvas canvas, float cx, float cy, float u) {
+        // Minimal download-to-tray icon for Save to Gallery
+        canvas.drawLine(cx, cy - u * 0.76f, cx, cy + u * 0.22f, strokePaint);
+        path.reset();
+        path.moveTo(cx - u * 0.42f, cy - u * 0.18f);
+        path.lineTo(cx, cy + u * 0.26f);
+        path.lineTo(cx + u * 0.42f, cy - u * 0.18f);
+        canvas.drawPath(path, strokePaint);
+        path.reset();
+        path.moveTo(cx - u * 0.74f, cy + u * 0.24f);
+        path.lineTo(cx - u * 0.74f, cy + u * 0.74f);
+        path.lineTo(cx + u * 0.74f, cy + u * 0.74f);
+        path.lineTo(cx + u * 0.74f, cy + u * 0.24f);
+        canvas.drawPath(path, strokePaint);
     }
 
     private float dp(float value) {
