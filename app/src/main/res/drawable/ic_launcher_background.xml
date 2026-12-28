@@ -6,7 +6,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Dark slate diagonal gradient base -->
+    <!-- Deep obsidian to midnight-indigo gradient -->
     <path android:pathData="M0,0H108V108H0Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -16,34 +16,34 @@
                 android:startY="0"
                 android:type="linear">
                 <item
-                    android:color="#FF090E1A"
+                    android:color="#FF07090F"
                     android:offset="0" />
                 <item
-                    android:color="#FF141E36"
-                    android:offset="0.52" />
+                    android:color="#FF0E1324"
+                    android:offset="0.5" />
                 <item
-                    android:color="#FF0B1120"
+                    android:color="#FF151B30"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle glowing indigo/cyan radial halo -->
+    <!-- Subtle luminous radial glow in the center -->
     <path android:pathData="M54,10A44,44 0 1,1 53.99,10Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="50"
-                android:gradientRadius="46"
+                android:centerY="52"
+                android:gradientRadius="44"
                 android:type="radial">
                 <item
-                    android:color="#553B82F6"
+                    android:color="#446366F1"
                     android:offset="0" />
                 <item
-                    android:color="#227C3AED"
-                    android:offset="0.55" />
+                    android:color="#2222D3EE"
+                    android:offset="0.45" />
                 <item
-                    android:color="#000B1120"
+                    android:color="#0007090F"
                     android:offset="1" />
             </gradient>
         </aapt:attr>

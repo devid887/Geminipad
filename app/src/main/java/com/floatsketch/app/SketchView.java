@@ -59,10 +59,11 @@ public class SketchView extends View {
             0xFF22C55E, // Neon Green
             0xFF06B6D4, // Bright Cyan
             0xFFEF4444, // Crimson Red
-            0xFFF59E0B  // Amber Yellow
+            0xFFF59E0B, // Amber Yellow
+            0xFFA855F7  // Electric Violet
     };
 
-    public static final int INK_SWATCH_COUNT = 5;
+    public static final int INK_SWATCH_COUNT = 6;
 
     public static final float[] THICKNESS_VALUES = new float[] { 4f, 8f, 14f };
     public static final String[] THICKNESS_LABELS = new String[] { "S", "M", "L" };
@@ -211,6 +212,12 @@ public class SketchView extends View {
         return thicknessIndex;
     }
 
+    public void setThicknessIndex(int index) {
+        if (index >= 0 && index < THICKNESS_VALUES.length) {
+            thicknessIndex = index;
+        }
+    }
+
     public int getThicknessIndex() {
         return thicknessIndex;
     }
@@ -286,6 +293,34 @@ public class SketchView extends View {
         redoStack.clear();
         invalidate();
         notifyHistoryChanged();
+    }
+
+    /**
+     * Renders ONLY the ink and eraser strokes onto a transparent ARGB_8888 bitmap
+     * matching this view's exact size so ScreenCaptureService can composite it
+     * pixel-accurately over the captured underlying screen.
+     */
+    public Bitmap exportInkOnlyBitmap() {
+        int viewW = getWidth();
+        int viewH = getHeight();
+        if (viewW <= 0 || viewH <= 0) {
+            viewW = getResources().getDisplayMetrics().widthPixels;
+            viewH = getResources().getDisplayMetrics().heightPixels;
+        }
+        if (viewW <= 0 || viewH <= 0) {
+            return null;
+        }
+
+        Bitmap bitmap = Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+
+        int layerId = canvas.saveLayer(0f, 0f, viewW, viewH, null);
+        for (Stroke stroke : strokes) {
+            drawStroke(canvas, stroke);
+        }
+        canvas.restoreToCount(layerId);
+        return bitmap;
     }
 
     /**

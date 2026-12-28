@@ -68,7 +68,7 @@ public final class BubblePrefs {
     }
 
     public enum CanvasMode {
-        TRANSPARENT("Screen"),
+        TRANSPARENT("Live"),
         DARK("Dark"),
         WHITE("White");
 

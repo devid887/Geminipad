@@ -12,9 +12,10 @@ import android.util.TypedValue;
 import android.view.View;
 
 /**
- * Custom Canvas view rendering the FloatSketch floating bubble in all four
- * styles (CIRCLE, SQUIRCLE, RING, EDGE_TAB). Shared directly between the
- * MainActivity live preview and OverlayService so appearance stays identical.
+ * Custom Canvas view rendering the FloatSketch v3 floating glass bubble
+ * (CIRCLE, SQUIRCLE, RING, EDGE_TAB) with a luminous stylus nib glyph,
+ * specular glass rim, and outer glow halo. Shared between MainActivity
+ * preview and OverlayService.
  */
 public class BubbleView extends View {
 
@@ -22,8 +23,10 @@ public class BubbleView extends View {
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint specularPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint iconStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint iconFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint tipGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private final RectF shapeRect = new RectF();
@@ -45,13 +48,15 @@ public class BubbleView extends View {
         haloPaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStyle(Paint.Style.STROKE);
         rimPaint.setStyle(Paint.Style.STROKE);
-        rimPaint.setColor(0x55FFFFFF);
+        specularPaint.setStyle(Paint.Style.STROKE);
+        specularPaint.setStrokeCap(Paint.Cap.ROUND);
 
         iconStrokePaint.setStyle(Paint.Style.STROKE);
         iconStrokePaint.setStrokeCap(Paint.Cap.ROUND);
         iconStrokePaint.setStrokeJoin(Paint.Join.ROUND);
 
         iconFillPaint.setStyle(Paint.Style.FILL);
+        tipGlowPaint.setStyle(Paint.Style.FILL);
 
         handlePaint.setStyle(Paint.Style.STROKE);
         handlePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -108,28 +113,26 @@ public class BubbleView extends View {
     }
 
     public static int computeWidthPx(Context context, BubblePrefs.Style style, int sizeDp) {
-        int extraGlowPx = dpStatic(context, 6);
+        int extraGlowPx = dpStatic(context, 8);
         if (style == BubblePrefs.Style.EDGE_TAB) {
-            return Math.max(dpStatic(context, 24), dpStatic(context, Math.round(sizeDp * 0.56f)));
+            return Math.max(dpStatic(context, 26), dpStatic(context, Math.round(sizeDp * 0.56f)));
         }
         return dpStatic(context, sizeDp) + extraGlowPx;
     }
 
     public static int computeHeightPx(Context context, BubblePrefs.Style style, int sizeDp) {
-        int extraGlowPx = dpStatic(context, 6);
+        int extraGlowPx = dpStatic(context, 8);
         if (style == BubblePrefs.Style.EDGE_TAB) {
-            return dpStatic(context, Math.round(sizeDp * 1.24f)) + extraGlowPx;
+            return dpStatic(context, Math.round(sizeDp * 1.26f)) + extraGlowPx;
         }
         return dpStatic(context, sizeDp) + extraGlowPx;
     }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int desiredW = getBubbleWidthPx();
-        int desiredH = getBubbleHeightPx();
         setMeasuredDimension(
-                resolveSize(desiredW, widthMeasureSpec),
-                resolveSize(desiredH, heightMeasureSpec)
+                resolveSize(getBubbleWidthPx(), widthMeasureSpec),
+                resolveSize(getBubbleHeightPx(), heightMeasureSpec)
         );
     }
 
@@ -143,7 +146,7 @@ public class BubbleView extends View {
             return;
         }
 
-        float pad = dp(3.0f);
+        float pad = dp(4.0f);
         boolean isLightFill = isLightColor(bubbleColor);
         boolean isFrosted = (Color.alpha(bubbleColor) < 220) && isLightFill;
 
@@ -162,65 +165,68 @@ public class BubbleView extends View {
 
         ensureFillShader(shapeRect.left, shapeRect.top, shapeRect.right, shapeRect.bottom);
 
-        int glowColor = applyAlpha(bubbleColor, isFrosted ? 0.35f : 0.42f);
+        int glowColor = applyAlpha(isLightFill ? 0xFF22D3EE : bubbleColor, isFrosted ? 0.36f : 0.45f);
         haloPaint.setColor(glowColor);
-        haloPaint.setStrokeWidth(dp(2.6f));
+        haloPaint.setStrokeWidth(dp(2.8f));
 
         switch (style) {
             case CIRCLE:
-                canvas.drawCircle(cx, cy, radius + dp(0.9f), haloPaint);
+                // Soft outer halo ring
+                canvas.drawCircle(cx, cy, radius + dp(1.2f), haloPaint);
+                // Glass orb fill
                 canvas.drawCircle(cx, cy, radius, fillPaint);
-                rimPaint.setStrokeWidth(dp(1.25f));
-                rimPaint.setColor(isLightFill ? 0x99FFFFFF : 0x55FFFFFF);
-                canvas.drawCircle(cx, cy, radius - dp(0.7f), rimPaint);
-                drawStylusIcon(canvas, cx, cy, side * 0.27f, isLightFill ? 0xFF0F172A : 0xFFFFFFFF);
+                // Specular top arc
+                specularPaint.setColor(isLightFill ? 0xCCFFFFFF : 0x55FFFFFF);
+                specularPaint.setStrokeWidth(dp(1.2f));
+                shapeRect.inset(dp(2.0f), dp(2.0f));
+                canvas.drawArc(shapeRect, 205f, 110f, false, specularPaint);
+                shapeRect.inset(-dp(2.0f), -dp(2.0f));
+                // Crisp outer glass rim
+                rimPaint.setStrokeWidth(dp(1.1f));
+                rimPaint.setColor(isLightFill ? 0xAAFFFFFF : 0x44FFFFFF);
+                canvas.drawCircle(cx, cy, radius - dp(0.55f), rimPaint);
+                drawLuminousStylus(canvas, cx, cy, side * 0.255f, isLightFill);
                 break;
 
             case SQUIRCLE: {
-                float corner = side * 0.30f;
+                float corner = side * 0.31f;
+                shapeRect.inset(-dp(1.0f), -dp(1.0f));
+                canvas.drawRoundRect(shapeRect, corner + dp(1.0f), corner + dp(1.0f), haloPaint);
+                shapeRect.inset(dp(1.0f), dp(1.0f));
                 canvas.drawRoundRect(shapeRect, corner, corner, fillPaint);
-                haloPaint.setStrokeWidth(dp(2.2f));
-                shapeRect.inset(-dp(0.8f), -dp(0.8f));
-                canvas.drawRoundRect(shapeRect, corner + dp(0.8f), corner + dp(0.8f), haloPaint);
-                shapeRect.inset(dp(1.5f), dp(1.5f));
-                rimPaint.setStrokeWidth(dp(1.2f));
-                rimPaint.setColor(isLightFill ? 0xAAFFFFFF : 0x55FFFFFF);
-                canvas.drawRoundRect(shapeRect, corner - dp(0.8f), corner - dp(0.8f), rimPaint);
-                drawStylusIcon(canvas, cx, cy, side * 0.26f, isLightFill ? 0xFF0F172A : 0xFFFFFFFF);
+                shapeRect.inset(dp(0.6f), dp(0.6f));
+                rimPaint.setStrokeWidth(dp(1.1f));
+                rimPaint.setColor(isLightFill ? 0xAAFFFFFF : 0x44FFFFFF);
+                canvas.drawRoundRect(shapeRect, corner - dp(0.6f), corner - dp(0.6f), rimPaint);
+                drawLuminousStylus(canvas, cx, cy, side * 0.245f, isLightFill);
                 break;
             }
 
             case RING: {
-                float ringWidth = Math.max(dp(3.4f), side * 0.105f);
+                float ringWidth = Math.max(dp(3.4f), side * 0.10f);
                 float ringRadius = radius - ringWidth * 0.5f - dp(0.5f);
 
-                // Translucent dark-slate core so the ring always looks razor-sharp
                 fillPaint.setShader(null);
-                fillPaint.setColor(isFrosted ? 0x99FFFFFF : 0xCC0B1222);
+                fillPaint.setColor(isFrosted ? 0xB8FFFFFF : 0xDD080A0F);
                 canvas.drawCircle(cx, cy, ringRadius, fillPaint);
 
-                // Soft outer halo
-                haloPaint.setColor(applyAlpha(bubbleColor, 0.35f));
-                haloPaint.setStrokeWidth(dp(2.2f));
+                haloPaint.setColor(applyAlpha(isLightFill ? 0xFF22D3EE : bubbleColor, 0.38f));
+                haloPaint.setStrokeWidth(dp(2.4f));
                 canvas.drawCircle(cx, cy, radius - dp(0.4f), haloPaint);
 
-                // Bold ring stroke
                 strokePaint.setColor(bubbleColor);
                 strokePaint.setStrokeWidth(ringWidth);
                 canvas.drawCircle(cx, cy, ringRadius, strokePaint);
 
-                // Crisp inner rim
-                rimPaint.setColor(isLightFill ? 0x660F172A : 0x33FFFFFF);
-                rimPaint.setStrokeWidth(dp(0.9f));
+                rimPaint.setColor(isLightFill ? 0x550F172A : 0x33FFFFFF);
+                rimPaint.setStrokeWidth(dp(0.85f));
                 canvas.drawCircle(cx, cy, ringRadius - ringWidth * 0.5f, rimPaint);
 
-                int iconColor = isFrosted ? 0xFF0F172A : 0xFFFFFFFF;
-                drawStylusIcon(canvas, cx, cy, side * 0.24f, iconColor);
+                drawLuminousStylus(canvas, cx, cy, side * 0.23f, isFrosted);
                 break;
             }
 
             case EDGE_TAB:
-                // Handled above
                 break;
         }
     }
@@ -230,14 +236,9 @@ public class BubbleView extends View {
         float bottom = h - pad;
         float left = dockedRight ? dp(2.5f) : 0f;
         float right = dockedRight ? w : w - dp(2.5f);
-        if (previewMode) {
-            // Flush to the right edge of preview stage when docked right
-            left = dockedRight ? dp(2f) : 0f;
-            right = dockedRight ? w : w - dp(2f);
-        }
 
         shapeRect.set(left, top, right, bottom);
-        float pillRadius = Math.min(shapeRect.width() * 0.85f, dp(18f));
+        float pillRadius = Math.min(shapeRect.width() * 0.90f, dp(18f));
         float[] radii = dockedRight
                 ? new float[] { pillRadius, pillRadius, 0f, 0f, 0f, 0f, pillRadius, pillRadius }
                 : new float[] { 0f, 0f, pillRadius, pillRadius, pillRadius, pillRadius, 0f, 0f };
@@ -248,51 +249,52 @@ public class BubbleView extends View {
         ensureFillShader(shapeRect.left, shapeRect.top, shapeRect.right, shapeRect.bottom);
         canvas.drawPath(shapePath, fillPaint);
 
-        // Crisp translucent rim
-        rimPaint.setStrokeWidth(dp(1.2f));
-        rimPaint.setColor(isLightFill ? 0xBBFFFFFF : 0x66FFFFFF);
+        rimPaint.setStrokeWidth(dp(1.1f));
+        rimPaint.setColor(isLightFill ? 0xBBFFFFFF : 0x55FFFFFF);
         canvas.drawPath(shapePath, rimPaint);
 
-        // Subtle vertical grip indicator near outer edge + compact stylus nib
         int accentFg = isLightFill ? 0xFF0F172A : 0xFFFFFFFF;
-        float cx = shapeRect.centerX() + (dockedRight ? dp(0.5f) : -dp(0.5f));
+        float cx = shapeRect.centerX() + (dockedRight ? dp(0.6f) : -dp(0.6f));
         float cy = shapeRect.centerY();
 
         handlePaint.setColor(applyAlpha(accentFg, isFrosted ? 0.55f : 0.65f));
-        handlePaint.setStrokeWidth(dp(2.0f));
+        handlePaint.setStrokeWidth(dp(1.9f));
         float gripX = dockedRight ? (shapeRect.right - dp(4.5f)) : (shapeRect.left + dp(4.5f));
-        canvas.drawLine(gripX, cy - dp(10f), gripX, cy + dp(10f), handlePaint);
+        canvas.drawLine(gripX, cy - dp(11f), gripX, cy + dp(11f), handlePaint);
 
-        float iconSize = Math.min(shapeRect.width() * 0.30f, dp(8.5f));
-        float iconCx = dockedRight ? (cx - dp(2.2f)) : (cx + dp(2.2f));
-        drawStylusIcon(canvas, iconCx, cy, iconSize, accentFg);
+        float iconSize = Math.min(shapeRect.width() * 0.28f, dp(8.5f));
+        float iconCx = dockedRight ? (cx - dp(2.3f)) : (cx + dp(2.3f));
+        drawLuminousStylus(canvas, iconCx, cy, iconSize, isLightFill);
     }
 
-    private void drawStylusIcon(Canvas canvas, float cx, float cy, float u, int color) {
-        iconStrokePaint.setColor(color);
-        iconStrokePaint.setStrokeWidth(Math.max(dp(1.6f), u * 0.17f));
-        iconFillPaint.setColor(applyAlpha(color, 0.24f));
+    private void drawLuminousStylus(Canvas canvas, float cx, float cy, float u, boolean onLightBg) {
+        int fg = onLightBg ? 0xFF0F172A : 0xFFF8FAFC;
+        int accentDot = onLightBg ? 0xFF2563EB : 0xFF22D3EE;
 
-        // Sleek angled stylus body
+        iconStrokePaint.setColor(fg);
+        iconStrokePaint.setStrokeWidth(Math.max(dp(1.65f), u * 0.165f));
+        iconFillPaint.setColor(applyAlpha(fg, onLightBg ? 0.14f : 0.22f));
+
         nibBodyPath.reset();
-        nibBodyPath.moveTo(cx - u * 0.42f, cy + u * 0.18f);
-        nibBodyPath.lineTo(cx + u * 0.52f, cy - u * 0.76f);
-        nibBodyPath.lineTo(cx + u * 0.88f, cy - u * 0.40f);
-        nibBodyPath.lineTo(cx - u * 0.06f, cy + u * 0.54f);
+        nibBodyPath.moveTo(cx - u * 0.42f, cy + u * 0.16f);
+        nibBodyPath.lineTo(cx + u * 0.52f, cy - u * 0.78f);
+        nibBodyPath.lineTo(cx + u * 0.88f, cy - u * 0.42f);
+        nibBodyPath.lineTo(cx - u * 0.06f, cy + u * 0.52f);
         nibBodyPath.close();
         canvas.drawPath(nibBodyPath, iconFillPaint);
         canvas.drawPath(nibBodyPath, iconStrokePaint);
 
-        // Tapered nib tip
         nibTipPath.reset();
-        nibTipPath.moveTo(cx - u * 0.42f, cy + u * 0.18f);
-        nibTipPath.lineTo(cx - u * 0.80f, cy + u * 0.82f);
-        nibTipPath.lineTo(cx - u * 0.06f, cy + u * 0.54f);
+        nibTipPath.moveTo(cx - u * 0.42f, cy + u * 0.16f);
+        nibTipPath.lineTo(cx - u * 0.80f, cy + u * 0.80f);
+        nibTipPath.lineTo(cx - u * 0.06f, cy + u * 0.52f);
         canvas.drawPath(nibTipPath, iconStrokePaint);
 
-        // Subtle glowing ink glide underneath
-        iconStrokePaint.setColor(applyAlpha(color, 0.78f));
-        canvas.drawLine(cx - u * 0.78f, cy + u * 0.94f, cx + u * 0.62f, cy + u * 0.94f, iconStrokePaint);
+        // Luminous glowing tip dot
+        tipGlowPaint.setColor(applyAlpha(accentDot, 0.45f));
+        canvas.drawCircle(cx - u * 0.80f, cy + u * 0.80f, Math.max(dp(2.6f), u * 0.26f), tipGlowPaint);
+        tipGlowPaint.setColor(accentDot);
+        canvas.drawCircle(cx - u * 0.80f, cy + u * 0.80f, Math.max(dp(1.4f), u * 0.14f), tipGlowPaint);
     }
 
     private void ensureFillShader(float left, float top, float right, float bottom) {
@@ -302,8 +304,8 @@ public class BubbleView extends View {
         key = 31 * key + Math.round(bottom - top);
         if (key != cachedShaderKey || fillPaint.getShader() == null) {
             cachedShaderKey = key;
-            int topColor = brighten(bubbleColor, 0.14f);
-            int bottomColor = darken(bubbleColor, 0.16f);
+            int topColor = brighten(bubbleColor, 0.18f);
+            int bottomColor = darken(bubbleColor, 0.22f);
             fillPaint.setShader(new LinearGradient(
                     left, top, right, bottom,
                     topColor, bottomColor,
@@ -316,8 +318,7 @@ public class BubbleView extends View {
         float r = Color.red(color) / 255f;
         float g = Color.green(color) / 255f;
         float b = Color.blue(color) / 255f;
-        double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        return luminance > 0.62;
+        return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.62;
     }
 
     private static int applyAlpha(int color, float alphaScale) {

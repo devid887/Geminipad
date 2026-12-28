@@ -1,0 +1,689 @@
+package com.floatsketch.app;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ImageFormat;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Comparator;
+
+/**
+ * Lightweight one-shot foreground mediaProjection service used exclusively in
+ * Live (TRANSPARENT) mode to capture the underlying phone screen, composite the
+ * user's transparent ink bitmap at exact screen coordinates, save/copy/share
+ * the resulting PNG, release all projection resources, and stop immediately.
+ */
+public class ScreenCaptureService extends Service {
+
+    public interface SessionCallback {
+        void onCaptureSessionFinished();
+    }
+
+    public static final String EXTRA_RESULT_CODE = "extra_result_code";
+    public static final String EXTRA_RESULT_DATA = "extra_result_data";
+    public static final String GEMINI_PACKAGE = "com.google.android.apps.bard";
+
+    private static final String CHANNEL_ID = "floatsketch_capture_channel";
+    private static final int NOTIFICATION_ID = 102;
+    private static final String SKETCHES_DIR = "sketches";
+    private static final int MAX_CACHED_SKETCHES = 12;
+
+    private static final long CAPTURE_DELAY_MS = 220L;
+    private static final long CAPTURE_TIMEOUT_MS = 1800L;
+    private static final float FALLBACK_PADDING_DP = 32f;
+
+    // Static in-process handoff avoids passing large bitmaps via Intent extras.
+    private static Bitmap pendingInkBitmap;
+    private static int pendingOffsetX;
+    private static int pendingOffsetY;
+    private static boolean pendingIsShare;
+    private static SessionCallback pendingCallback;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private MediaProjection mediaProjection;
+    private MediaProjection.Callback projectionCallback;
+    private VirtualDisplay virtualDisplay;
+    private ImageReader imageReader;
+
+    private Bitmap sessionInkBitmap;
+    private int sessionOffsetX;
+    private int sessionOffsetY;
+    private boolean sessionIsShare;
+    private SessionCallback sessionCallback;
+
+    private int displayWidth;
+    private int displayHeight;
+    private long earliestFrameTimeMs;
+    private boolean captureInProgress = false;
+    private boolean frameHandled = false;
+
+    private final Runnable timeoutRunnable = () -> {
+        if (!frameHandled) {
+            frameHandled = true;
+            Bitmap fallbackInk = consumeSessionInk();
+            releaseProjectionResources();
+            exportFallbackCard(this, fallbackInk, sessionIsShare, "Capture timed out — saved sketch card");
+            notifyAndClearCallback();
+            stopSelf();
+        }
+    };
+
+    private final Runnable pollFrameRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!frameHandled) {
+                tryAcquireAndCompositeFrame();
+            }
+        }
+    };
+
+    public static void prepareSession(Bitmap inkBitmap, int offsetX, int offsetY,
+                                      boolean isShare, SessionCallback callback) {
+        if (pendingInkBitmap != null && pendingInkBitmap != inkBitmap && !pendingInkBitmap.isRecycled()) {
+            pendingInkBitmap.recycle();
+        }
+        pendingInkBitmap = inkBitmap;
+        pendingOffsetX = offsetX;
+        pendingOffsetY = offsetY;
+        pendingIsShare = isShare;
+        pendingCallback = callback;
+    }
+
+    public static void startCapture(Context context, int resultCode, Intent data) {
+        Intent serviceIntent = new Intent(context, ScreenCaptureService.class);
+        serviceIntent.putExtra(EXTRA_RESULT_CODE, resultCode);
+        serviceIntent.putExtra(EXTRA_RESULT_DATA, data);
+        ContextCompat.startForegroundService(context, serviceIntent);
+    }
+
+    public static void handleCaptureCancelled(Context context) {
+        Bitmap ink = pendingInkBitmap;
+        boolean isShare = pendingIsShare;
+        SessionCallback callback = pendingCallback;
+        pendingInkBitmap = null;
+        pendingCallback = null;
+
+        exportFallbackCard(context.getApplicationContext(), ink, isShare,
+                "Screen capture cancelled — saved sketch card");
+        if (callback != null) {
+            callback.onCaptureSessionFinished();
+        }
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startForegroundCompat(buildNotification());
+
+        if (captureInProgress) {
+            return START_NOT_STICKY;
+        }
+        captureInProgress = true;
+
+        // Transfer static session state into this service instance
+        sessionInkBitmap = pendingInkBitmap;
+        sessionOffsetX = pendingOffsetX;
+        sessionOffsetY = pendingOffsetY;
+        sessionIsShare = pendingIsShare;
+        sessionCallback = pendingCallback;
+        pendingInkBitmap = null;
+        pendingCallback = null;
+
+        if (intent == null) {
+            finishWithFallback("Unable to start capture — saved sketch card");
+            return START_NOT_STICKY;
+        }
+
+        int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+        Intent resultData = getIntentExtraCompat(intent, EXTRA_RESULT_DATA);
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
+            finishWithFallback("Screen capture cancelled — saved sketch card");
+            return START_NOT_STICKY;
+        }
+
+        MediaProjectionManager manager =
+                (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        if (manager == null) {
+            finishWithFallback("Capture unavailable — saved sketch card");
+            return START_NOT_STICKY;
+        }
+
+        try {
+            mediaProjection = manager.getMediaProjection(resultCode, resultData);
+        } catch (RuntimeException e) {
+            mediaProjection = null;
+        }
+
+        if (mediaProjection == null) {
+            finishWithFallback("Capture denied — saved sketch card");
+            return START_NOT_STICKY;
+        }
+
+        // Android 14–16 requires registering a MediaProjection.Callback BEFORE createVirtualDisplay()
+        projectionCallback = new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                if (!frameHandled) {
+                    finishWithFallback("Capture stopped — saved sketch card");
+                }
+            }
+        };
+        mediaProjection.registerCallback(projectionCallback, mainHandler);
+
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int densityDpi = dm.densityDpi;
+        WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (wm != null) {
+            Rect fullBounds = getMaximumDisplayBounds(wm, dm);
+            displayWidth = Math.max(1, fullBounds.width());
+            displayHeight = Math.max(1, fullBounds.height());
+        } else {
+            displayWidth = Math.max(1, dm.widthPixels);
+            displayHeight = Math.max(1, dm.heightPixels);
+        }
+
+        imageReader = ImageReader.newInstance(displayWidth, displayHeight, PixelFormat.RGBA_8888, 2);
+        earliestFrameTimeMs = SystemClock.uptimeMillis() + CAPTURE_DELAY_MS;
+
+        imageReader.setOnImageAvailableListener(reader -> {
+            if (frameHandled) {
+                return;
+            }
+            if (SystemClock.uptimeMillis() < earliestFrameTimeMs) {
+                Image early = reader.acquireLatestImage();
+                if (early != null) {
+                    early.close();
+                }
+                return;
+            }
+            tryAcquireAndCompositeFrame();
+        }, mainHandler);
+
+        try {
+            virtualDisplay = mediaProjection.createVirtualDisplay(
+                    "FloatSketchCapture",
+                    displayWidth,
+                    displayHeight,
+                    densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    imageReader.getSurface(),
+                    null,
+                    mainHandler
+            );
+        } catch (RuntimeException e) {
+            finishWithFallback("Display capture failed — saved sketch card");
+            return START_NOT_STICKY;
+        }
+
+        // Wait ~220ms after permission dialog closes before grabbing the fresh frame
+        mainHandler.postDelayed(pollFrameRunnable, CAPTURE_DELAY_MS);
+        mainHandler.postDelayed(timeoutRunnable, CAPTURE_TIMEOUT_MS);
+
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        releaseProjectionResources();
+        Bitmap leftover = consumeSessionInk();
+        if (leftover != null && !leftover.isRecycled()) {
+            leftover.recycle();
+        }
+        super.onDestroy();
+    }
+
+    private void tryAcquireAndCompositeFrame() {
+        if (frameHandled || imageReader == null) {
+            return;
+        }
+        Image image = null;
+        try {
+            image = imageReader.acquireLatestImage();
+            if (image == null) {
+                // Retry briefly until the first post-delay frame arrives
+                mainHandler.postDelayed(pollFrameRunnable, 40L);
+                return;
+            }
+
+            frameHandled = true;
+            mainHandler.removeCallbacks(timeoutRunnable);
+            mainHandler.removeCallbacks(pollFrameRunnable);
+
+            Bitmap screenBitmap = unpackImageToBitmap(image, displayWidth, displayHeight);
+            image.close();
+            image = null;
+
+            Bitmap ink = consumeSessionInk();
+            boolean isShare = sessionIsShare;
+
+            releaseProjectionResources();
+
+            if (screenBitmap == null) {
+                exportFallbackCard(this, ink, isShare, "Capture empty — saved sketch card");
+            } else {
+                compositeAndDispatch(screenBitmap, ink, sessionOffsetX, sessionOffsetY, isShare);
+            }
+
+            notifyAndClearCallback();
+            stopSelf();
+        } catch (RuntimeException e) {
+            if (image != null) {
+                image.close();
+            }
+            if (!frameHandled) {
+                finishWithFallback("Capture error — saved sketch card");
+            }
+        }
+    }
+
+    private Bitmap unpackImageToBitmap(Image image, int targetW, int targetH) {
+        if (image.getFormat() != PixelFormat.RGBA_8888 && image.getFormat() != ImageFormat.FLEX_RGBA_8888) {
+            return null;
+        }
+        Image.Plane[] planes = image.getPlanes();
+        if (planes == null || planes.length == 0) {
+            return null;
+        }
+        Image.Plane plane = planes[0];
+        ByteBuffer buffer = plane.getBuffer();
+        if (buffer == null) {
+            return null;
+        }
+        buffer.rewind();
+
+        int imgW = Math.min(targetW, image.getWidth());
+        int imgH = Math.min(targetH, image.getHeight());
+        int pixelStride = plane.getPixelStride();
+        int rowStride = plane.getRowStride();
+        int tightRowBytes = imgW * 4;
+
+        // Fast path: tightly packed RGBA buffer
+        if (pixelStride == 4 && rowStride == tightRowBytes && imgW == targetW && imgH == targetH) {
+            Bitmap exact = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888);
+            exact.copyPixelsFromBuffer(buffer);
+            return exact;
+        }
+
+        // Row-stride-safe unpack (handles arbitrary GPU alignment padding with zero skew)
+        int rowPadding = rowStride - pixelStride * imgW;
+        if (pixelStride == 4 && rowPadding >= 0 && rowPadding % pixelStride == 0) {
+            int paddedWidth = imgW + (rowPadding / pixelStride);
+            int expectedBytes = rowStride * imgH;
+            if (buffer.remaining() >= expectedBytes - rowPadding) {
+                Bitmap padded = Bitmap.createBitmap(paddedWidth, imgH, Bitmap.Config.ARGB_8888);
+                padded.copyPixelsFromBuffer(buffer);
+                if (paddedWidth == imgW) {
+                    return padded;
+                }
+                Bitmap cropped = Bitmap.createBitmap(padded, 0, 0, imgW, imgH);
+                padded.recycle();
+                return cropped;
+            }
+        }
+
+        // General byte-safe fallback for non-standard row/pixel strides
+        byte[] tightBytes = new byte[tightRowBytes * imgH];
+        byte[] rowBuf = new byte[Math.max(tightRowBytes, rowStride)];
+        for (int row = 0; row < imgH; row++) {
+            int rowStart = row * rowStride;
+            if (rowStart >= buffer.limit()) {
+                break;
+            }
+            buffer.position(rowStart);
+            int readable = Math.min(rowStride, buffer.remaining());
+            buffer.get(rowBuf, 0, readable);
+
+            int dstRow = row * tightRowBytes;
+            if (pixelStride == 4) {
+                System.arraycopy(rowBuf, 0, tightBytes, dstRow, Math.min(tightRowBytes, readable));
+            } else {
+                for (int col = 0; col < imgW; col++) {
+                    int srcIdx = col * pixelStride;
+                    int dstIdx = dstRow + col * 4;
+                    if (srcIdx + 3 < readable) {
+                        tightBytes[dstIdx] = rowBuf[srcIdx];
+                        tightBytes[dstIdx + 1] = rowBuf[srcIdx + 1];
+                        tightBytes[dstIdx + 2] = rowBuf[srcIdx + 2];
+                        tightBytes[dstIdx + 3] = rowBuf[srcIdx + 3];
+                    }
+                }
+            }
+        }
+
+        Bitmap out = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888);
+        out.copyPixelsFromBuffer(ByteBuffer.wrap(tightBytes));
+        return out;
+    }
+
+    private void compositeAndDispatch(Bitmap screenBitmap, Bitmap inkBitmap,
+                                      int offsetX, int offsetY, boolean isShare) {
+        Bitmap composited = Bitmap.createBitmap(
+                screenBitmap.getWidth(),
+                screenBitmap.getHeight(),
+                Bitmap.Config.ARGB_8888
+        );
+        try {
+            Canvas canvas = new Canvas(composited);
+            canvas.drawBitmap(screenBitmap, 0f, 0f, null);
+            if (inkBitmap != null && !inkBitmap.isRecycled()) {
+                canvas.drawBitmap(inkBitmap, offsetX, offsetY, null);
+            }
+            Uri uri = saveBitmapToProvider(this, composited);
+            dispatchUri(this, uri, isShare, "Screenshot + sketch copied!");
+        } finally {
+            screenBitmap.recycle();
+            if (inkBitmap != null && !inkBitmap.isRecycled()) {
+                inkBitmap.recycle();
+            }
+            composited.recycle();
+        }
+    }
+
+    private void finishWithFallback(String toastMessage) {
+        frameHandled = true;
+        mainHandler.removeCallbacksAndMessages(null);
+        Bitmap ink = consumeSessionInk();
+        boolean isShare = sessionIsShare;
+        releaseProjectionResources();
+        exportFallbackCard(this, ink, isShare, toastMessage);
+        notifyAndClearCallback();
+        stopSelf();
+    }
+
+    private Bitmap consumeSessionInk() {
+        Bitmap b = sessionInkBitmap;
+        sessionInkBitmap = null;
+        return b;
+    }
+
+    private void notifyAndClearCallback() {
+        SessionCallback cb = sessionCallback;
+        sessionCallback = null;
+        if (cb != null) {
+            cb.onCaptureSessionFinished();
+        }
+    }
+
+    private void releaseProjectionResources() {
+        if (virtualDisplay != null) {
+            virtualDisplay.release();
+            virtualDisplay = null;
+        }
+        if (imageReader != null) {
+            imageReader.setOnImageAvailableListener(null, null);
+            imageReader.close();
+            imageReader = null;
+        }
+        if (mediaProjection != null) {
+            if (projectionCallback != null) {
+                try {
+                    mediaProjection.unregisterCallback(projectionCallback);
+                } catch (RuntimeException ignored) {
+                }
+                projectionCallback = null;
+            }
+            try {
+                mediaProjection.stop();
+            } catch (RuntimeException ignored) {
+            }
+            mediaProjection = null;
+        }
+    }
+
+    private static void exportFallbackCard(Context context, Bitmap inkBitmap,
+                                           boolean isShare, String copyToast) {
+        if (inkBitmap == null || inkBitmap.isRecycled()) {
+            Toast.makeText(context, "No sketch to export", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        int w = inkBitmap.getWidth();
+        int h = inkBitmap.getHeight();
+        int[] rowPixels = new int[w];
+
+        int minX = w;
+        int minY = h;
+        int maxX = -1;
+        int maxY = -1;
+        double lumSum = 0.0;
+        int lumCount = 0;
+
+        for (int y = 0; y < h; y++) {
+            inkBitmap.getPixels(rowPixels, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) {
+                int c = rowPixels[x];
+                int a = Color.alpha(c);
+                if (a > 8) {
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                    if (a > 64) {
+                        float r = Color.red(c) / 255f;
+                        float g = Color.green(c) / 255f;
+                        float b = Color.blue(c) / 255f;
+                        lumSum += (0.2126 * r + 0.7152 * g + 0.0722 * b);
+                        lumCount++;
+                    }
+                }
+            }
+        }
+
+        int padPx = Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                FALLBACK_PADDING_DP,
+                context.getResources().getDisplayMetrics()
+        ));
+
+        int cropL = (maxX >= 0) ? Math.max(0, minX - padPx) : 0;
+        int cropT = (maxY >= 0) ? Math.max(0, minY - padPx) : 0;
+        int cropR = (maxX >= 0) ? Math.min(w, maxX + padPx + 1) : w;
+        int cropB = (maxY >= 0) ? Math.min(h, maxY + padPx + 1) : h;
+
+        int outW = Math.max(1, cropR - cropL);
+        int outH = Math.max(1, cropB - cropT);
+        int bgColor = (lumCount == 0 || (lumSum / lumCount) >= 0.45)
+                ? SketchView.COLOR_BG_DARK
+                : SketchView.COLOR_BG_WHITE;
+
+        Bitmap card = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas c = new Canvas(card);
+            c.drawColor(bgColor);
+            c.drawBitmap(inkBitmap, -cropL, -cropT, null);
+            Uri uri = saveBitmapToProvider(context, card);
+            dispatchUri(context, uri, isShare, copyToast);
+        } finally {
+            inkBitmap.recycle();
+            card.recycle();
+        }
+    }
+
+    static Uri saveBitmapToProvider(Context context, Bitmap bitmap) {
+        File sketchesDir = new File(context.getCacheDir(), SKETCHES_DIR);
+        if (!sketchesDir.exists() && !sketchesDir.mkdirs()) {
+            return null;
+        }
+        pruneOldSketches(sketchesDir);
+
+        File outFile = new File(sketchesDir, "floatsketch_" + System.currentTimeMillis() + ".png");
+        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                return null;
+            }
+        } catch (IOException e) {
+            return null;
+        }
+        return FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", outFile);
+    }
+
+    static void dispatchUri(Context context, Uri uri, boolean isShare, String copyToast) {
+        if (uri == null) {
+            Toast.makeText(context, "Failed to save PNG", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!isShare) {
+            ClipboardManager cb = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(ClipData.newUri(context.getContentResolver(), "FloatSketch PNG", uri));
+                Toast.makeText(context, copyToast, Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(context, "Clipboard unavailable", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+
+        Intent baseShare = new Intent(Intent.ACTION_SEND);
+        baseShare.setType("image/png");
+        baseShare.putExtra(Intent.EXTRA_STREAM, uri);
+        baseShare.setClipData(ClipData.newRawUri("FloatSketch PNG", uri));
+        baseShare.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        Intent chooser = Intent.createChooser(baseShare, "Share sketch");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        Intent geminiDirect = new Intent(Intent.ACTION_SEND);
+        geminiDirect.setType("image/png");
+        geminiDirect.putExtra(Intent.EXTRA_STREAM, uri);
+        geminiDirect.setClipData(ClipData.newRawUri("FloatSketch PNG", uri));
+        geminiDirect.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        geminiDirect.setPackage(GEMINI_PACKAGE);
+        if (geminiDirect.resolveActivity(context.getPackageManager()) != null) {
+            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] { geminiDirect });
+        }
+
+        try {
+            context.startActivity(chooser);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(context, "No app available to share PNG", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static void pruneOldSketches(File sketchesDir) {
+        File[] files = sketchesDir.listFiles();
+        if (files == null || files.length < MAX_CACHED_SKETCHES) {
+            return;
+        }
+        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+        int toDelete = files.length - (MAX_CACHED_SKETCHES - 1);
+        for (int i = 0; i < toDelete; i++) {
+            //noinspection ResultOfMethodCallIgnored
+            files[i].delete();
+        }
+    }
+
+    private void createNotificationChannel() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) {
+            return;
+        }
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                "FloatSketch Screen Capture",
+                NotificationManager.IMPORTANCE_LOW
+        );
+        channel.setDescription("Temporary notification while compositing your Live Mode screenshot");
+        channel.setShowBadge(false);
+        nm.createNotificationChannel(channel);
+    }
+
+    private Notification buildNotification() {
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("FloatSketch")
+                .setContentText("Capturing screen annotation…")
+                .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build();
+    }
+
+    private void startForegroundCompat(Notification notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            );
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private Rect getMaximumDisplayBounds(WindowManager wm, DisplayMetrics fallbackDm) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return wm.getMaximumWindowMetrics().getBounds();
+        }
+        return getLegacyRealBounds(wm, fallbackDm);
+    }
+
+    @SuppressWarnings("deprecation")
+    private Rect getLegacyRealBounds(WindowManager wm, DisplayMetrics fallbackDm) {
+        DisplayMetrics real = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(real);
+        if (real.widthPixels > 0 && real.heightPixels > 0) {
+            return new Rect(0, 0, real.widthPixels, real.heightPixels);
+        }
+        return new Rect(0, 0, fallbackDm.widthPixels, fallbackDm.heightPixels);
+    }
+
+    private Intent getIntentExtraCompat(Intent intent, String key) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(key, Intent.class);
+        }
+        return getLegacyParcelableIntent(intent, key);
+    }
+
+    @SuppressWarnings("deprecation")
+    private Intent getLegacyParcelableIntent(Intent intent, String key) {
+        return intent.getParcelableExtra(key);
+    }
+}
