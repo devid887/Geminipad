@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build FloatSketch v2 Debug APK
 
 on:
   push:
@@ -21,10 +21,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.11.1'
 
       - name: Build Debug APK
         run: gradle assembleDebug
@@ -32,6 +32,6 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: GeminiPad-debug-apk
+          name: FloatSketch-v2-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Dark slate diagonal gradient base -->
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="108"
+                android:endY="108"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item
+                    android:color="#FF090E1A"
+                    android:offset="0" />
+                <item
+                    android:color="#FF141E36"
+                    android:offset="0.52" />
+                <item
+                    android:color="#FF0B1120"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle glowing indigo/cyan radial halo -->
+    <path android:pathData="M54,10A44,44 0 1,1 53.99,10Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="50"
+                android:gradientRadius="46"
+                android:type="radial">
+                <item
+                    android:color="#553B82F6"
+                    android:offset="0" />
+                <item
+                    android:color="#227C3AED"
+                    android:offset="0.55" />
+                <item
+                    android:color="#000B1120"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

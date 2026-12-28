@@ -12,8 +12,9 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@android:drawable/ic_menu_edit"
-        android:label="GeminiPad"
+        android:icon="@mipmap/ic_launcher"
+        android:label="FloatSketch"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
@@ -33,7 +34,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating pen bubble and full-screen sketch overlay for quick notes shared to Gemini." />
+                android:value="Floating sketch bubble and direct on-screen annotation overlay for quick notes and diagrams." />
         </service>
 
         <provider

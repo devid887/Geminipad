@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "GeminiPad"
+rootProject.name = "FloatSketch"
 include ':app'

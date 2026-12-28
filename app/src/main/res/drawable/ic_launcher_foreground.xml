@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Minimal floating badge ring -->
+    <path
+        android:fillColor="#22FFFFFF"
+        android:pathData="M54,24A30,30 0 1,1 53.99,24Z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24A30,30 0 1,1 53.99,24Z"
+        android:strokeWidth="2.4">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="80"
+                android:endY="80"
+                android:startX="28"
+                android:startY="28"
+                android:type="linear">
+                <item
+                    android:color="#FF38BDF8"
+                    android:offset="0" />
+                <item
+                    android:color="#FF6366F1"
+                    android:offset="0.5" />
+                <item
+                    android:color="#FFA855F7"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp glowing ink curve under stylus tip -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,70C42,74 52,66 64,69C69,70 72,68 74,67"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="74"
+                android:endY="68"
+                android:startX="34"
+                android:startY="71"
+                android:type="linear">
+                <item
+                    android:color="#FF38BDF8"
+                    android:offset="0" />
+                <item
+                    android:color="#FF818CF8"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Modern angled stylus body -->
+    <path android:pathData="M39,65L44,49L65,28C67.5,25.5 71.5,25.5 74,28C76.5,30.5 76.5,34.5 74,37L53,58Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="74"
+                android:endY="28"
+                android:startX="39"
+                android:startY="65"
+                android:type="linear">
+                <item
+                    android:color="#FFF8FAFC"
+                    android:offset="0" />
+                <item
+                    android:color="#FFE0E7FF"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FF93C5FD"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Sleek stylus tip bevel -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M38.2,65.8L41.8,56.2L45.8,60.2Z" />
+
+    <!-- Subtle inner nib slit accent -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M43.2,60.8L54,50"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF3B82F6"
+        android:strokeWidth="1.9" />
+
+    <!-- Collar highlight ring near stylus tail -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M59,34L68,43"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF6366F1"
+        android:strokeWidth="2.4" />
+
+    <!-- Tiny glowing spark dot -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M71,52A2.4,2.4 0 1,1 70.99,52Z" />
+</vector>
