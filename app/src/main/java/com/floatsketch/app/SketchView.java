@@ -583,134 +583,152 @@ public class SketchView extends View {
     }
 
     public Ink buildMlKitInk() {
-        Ink.Builder inkBuilder = Ink.builder();
-        for (Stroke s : strokes) {
-            if (s.tool != Tool.PEN || s.points == null || s.points.isEmpty()) {
-                continue;
-            }
-            Ink.Stroke.Builder strokeBuilder = Ink.Stroke.builder();
+        List<HandwritingEngine.StrokeSnapshot> snaps = new ArrayList<>();
+        for (Stroke s : new ArrayList<>(strokes)) {
+            if (s.tool != Tool.PEN || s.points == null || s.points.isEmpty()) continue;
+            List<HandwritingEngine.InkPoint> pts = new ArrayList<>(s.points.size());
             for (TimedPoint tp : s.points) {
-                strokeBuilder.addPoint(Ink.Point.create(tp.x, tp.y, tp.t));
+                pts.add(new HandwritingEngine.InkPoint(tp.x, tp.y, tp.t));
             }
-            inkBuilder.addStroke(strokeBuilder.build());
+            snaps.add(new HandwritingEngine.StrokeSnapshot(pts));
         }
-        return inkBuilder.build();
+        return HandwritingEngine.buildSafeInk(snaps);
     }
 
     public void replacePenStrokesWithText(String recognizedText) {
-        if (recognizedText == null || recognizedText.trim().isEmpty()) {
-            return;
-        }
-        float minX = Float.MAX_VALUE;
-        float minY = Float.MAX_VALUE;
-        float maxY = -Float.MAX_VALUE;
-        boolean found = false;
+        runOnUi(() -> {
+            if (recognizedText == null || recognizedText.trim().isEmpty()) {
+                return;
+            }
+            float minX = Float.MAX_VALUE;
+            float minY = Float.MAX_VALUE;
+            float maxY = -Float.MAX_VALUE;
+            boolean found = false;
 
-        for (Stroke s : strokes) {
-            if (s.tool == Tool.PEN && s.points != null && !s.points.isEmpty()) {
-                for (TimedPoint tp : s.points) {
-                    if (tp.x < minX) minX = tp.x;
-                    if (tp.y < minY) minY = tp.y;
-                    if (tp.y > maxY) maxY = tp.y;
-                    found = true;
+            for (Stroke s : strokes) {
+                if (s.tool == Tool.PEN && s.points != null && !s.points.isEmpty()) {
+                    for (TimedPoint tp : s.points) {
+                        if (!Float.isFinite(tp.x) || !Float.isFinite(tp.y)) continue;
+                        if (tp.x < minX) minX = tp.x;
+                        if (tp.y < minY) minY = tp.y;
+                        if (tp.y > maxY) maxY = tp.y;
+                        found = true;
+                    }
                 }
             }
-        }
-        if (!found) {
-            return;
-        }
+            if (!found) {
+                return;
+            }
 
-        pushUndoSnapshot();
-        strokes.removeIf(s -> s.tool == Tool.PEN);
-        float textSize = getTextSizeWorldPx();
-        float baselineY = (minY + maxY) * 0.5f + textSize * 0.3f;
-        strokes.add(new Stroke(
-                Tool.TEXT, penEngine, highlighterEngine,
-                currentInkColor, textSize, null, null,
-                minX, baselineY, minX, baselineY, false, recognizedText.trim()
-        ));
-        redoStack.clear();
-        notifyHistoryChanged();
-        notifyContentChanged();
-        invalidate();
+            pushUndoSnapshot();
+            strokes.removeIf(s -> s.tool == Tool.PEN);
+            float textSize = getTextSizeWorldPx();
+            float baselineY = (minY + maxY) * 0.5f + textSize * 0.3f;
+            strokes.add(new Stroke(
+                    Tool.TEXT, penEngine, highlighterEngine,
+                    currentInkColor, textSize, null, null,
+                    minX, baselineY, minX, baselineY, false, recognizedText.trim()
+            ));
+            redoStack.clear();
+            notifyHistoryChanged();
+            notifyContentChanged();
+            invalidate();
+        });
     }
 
     public boolean hasInkBuffer() {
         return !inkBufferStrokes.isEmpty();
     }
 
-    public void clearInkBuffer() {
+    public void cancelPendingInkFlush() {
         handler.removeCallbacks(inkFlushRunnable);
-        if (!inkBufferStrokes.isEmpty()) {
-            inkBufferStrokes.clear();
-            if (inkBufferListener != null) {
-                inkBufferListener.onInkBufferUpdated(false);
+    }
+
+    public void clearInkBuffer() {
+        runOnUi(() -> {
+            handler.removeCallbacks(inkFlushRunnable);
+            if (!inkBufferStrokes.isEmpty()) {
+                inkBufferStrokes.clear();
+                if (inkBufferListener != null) {
+                    inkBufferListener.onInkBufferUpdated(false);
+                }
+                invalidate();
             }
-            invalidate();
-        }
+        });
     }
 
     public void flushInkBufferNow() {
-        handler.removeCallbacks(inkFlushRunnable);
-        if (inkBufferStrokes.isEmpty() || inkBufferListener == null) {
-            return;
-        }
-        Ink.Builder inkBuilder = Ink.builder();
-        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
-        float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
-        int strokeCount = 0;
-        for (Stroke s : inkBufferStrokes) {
-            if (s.points == null || s.points.isEmpty()) continue;
-            Ink.Stroke.Builder sb = Ink.Stroke.builder();
-            for (TimedPoint tp : s.points) {
-                sb.addPoint(Ink.Point.create(tp.x, tp.y, tp.t));
-                if (tp.x < minX) minX = tp.x;
-                if (tp.x > maxX) maxX = tp.x;
-                if (tp.y < minY) minY = tp.y;
-                if (tp.y > maxY) maxY = tp.y;
+        runOnUi(() -> {
+            handler.removeCallbacks(inkFlushRunnable);
+            if (inkBufferStrokes.isEmpty() || inkBufferListener == null) {
+                return;
             }
-            inkBuilder.addStroke(sb.build());
-            strokeCount++;
-        }
-        if (strokeCount == 0) {
-            clearInkBuffer();
-            return;
-        }
-        float w = Math.max(1f, (maxX - minX) + dp(16f));
-        float h = Math.max(1f, (maxY - minY) + dp(16f));
-        inkBufferListener.onInkBufferFlush(inkBuilder.build(), w, h);
+            List<HandwritingEngine.StrokeSnapshot> snaps = new ArrayList<>(inkBufferStrokes.size());
+            float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
+            float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+            for (Stroke s : new ArrayList<>(inkBufferStrokes)) {
+                if (s.points == null || s.points.isEmpty()) continue;
+                List<HandwritingEngine.InkPoint> pts = new ArrayList<>(s.points.size());
+                for (TimedPoint tp : s.points) {
+                    if (!Float.isFinite(tp.x) || !Float.isFinite(tp.y)) continue;
+                    pts.add(new HandwritingEngine.InkPoint(tp.x, tp.y, tp.t));
+                    if (tp.x < minX) minX = tp.x;
+                    if (tp.x > maxX) maxX = tp.x;
+                    if (tp.y < minY) minY = tp.y;
+                    if (tp.y > maxY) maxY = tp.y;
+                }
+                if (!pts.isEmpty()) {
+                    snaps.add(new HandwritingEngine.StrokeSnapshot(pts));
+                }
+            }
+            Ink safeInk = HandwritingEngine.buildSafeInk(snaps);
+            if (safeInk == null) {
+                clearInkBuffer();
+                return;
+            }
+            float w = (minX < Float.MAX_VALUE && getWidth() > 0)
+                    ? Math.max(1f, (maxX - minX) + dp(16f))
+                    : 0f;
+            float h = (minY < Float.MAX_VALUE && getHeight() > 0)
+                    ? Math.max(1f, (maxY - minY) + dp(16f))
+                    : 0f;
+            inkBufferListener.onInkBufferFlush(safeInk, w, h);
+        });
     }
 
     /**
-     * Groups all PEN strokes on the page into vertically separated lines so
-     * ML Kit preserves multi-line paragraphs cleanly.
+     * Groups all PEN strokes on the page into vertically separated lines using immutable
+     * snapshots so ML Kit preserves multi-line paragraphs cleanly without racing.
      */
     public List<HandwritingEngine.LineChunk> buildLineGroupedInkChunks() {
-        List<Stroke> penStrokes = new ArrayList<>();
+        List<HandwritingEngine.StrokeSnapshot> penSnaps = new ArrayList<>();
         List<float[]> boundsList = new ArrayList<>();
         List<Float> heights = new ArrayList<>();
 
-        for (Stroke s : strokes) {
+        for (Stroke s : new ArrayList<>(strokes)) {
             if (s.tool != Tool.PEN || s.points == null || s.points.isEmpty()) continue;
             float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
             float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+            List<HandwritingEngine.InkPoint> pts = new ArrayList<>(s.points.size());
             for (TimedPoint tp : s.points) {
+                if (!Float.isFinite(tp.x) || !Float.isFinite(tp.y)) continue;
+                pts.add(new HandwritingEngine.InkPoint(tp.x, tp.y, tp.t));
                 if (tp.x < minX) minX = tp.x;
                 if (tp.x > maxX) maxX = tp.x;
                 if (tp.y < minY) minY = tp.y;
                 if (tp.y > maxY) maxY = tp.y;
             }
-            penStrokes.add(s);
+            if (pts.isEmpty()) continue;
+            penSnaps.add(new HandwritingEngine.StrokeSnapshot(pts));
             boundsList.add(new float[] { minX, minY, maxX, maxY });
             heights.add(Math.max(4f, maxY - minY));
         }
 
         List<HandwritingEngine.LineChunk> result = new ArrayList<>();
-        if (penStrokes.isEmpty()) return result;
+        if (penSnaps.isEmpty()) return result;
 
-        // Sort indices by vertical center Y
-        List<Integer> order = new ArrayList<>(penStrokes.size());
-        for (int i = 0; i < penStrokes.size(); i++) order.add(i);
+        List<Integer> order = new ArrayList<>(penSnaps.size());
+        for (int i = 0; i < penSnaps.size(); i++) order.add(i);
         order.sort((a, b) -> {
             float cyA = (boundsList.get(a)[1] + boundsList.get(a)[3]) * 0.5f;
             float cyB = (boundsList.get(b)[1] + boundsList.get(b)[3]) * 0.5f;
@@ -756,45 +774,52 @@ public class SketchView extends View {
 
         for (List<Integer> line : lines) {
             line.sort((a, b) -> Float.compare(boundsList.get(a)[0], boundsList.get(b)[0]));
-            Ink.Builder ib = Ink.builder();
+            List<HandwritingEngine.StrokeSnapshot> lineSnaps = new ArrayList<>(line.size());
             float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
             float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
             for (int idx : line) {
-                Stroke s = penStrokes.get(idx);
-                Ink.Stroke.Builder sb = Ink.Stroke.builder();
-                for (TimedPoint tp : s.points) {
-                    sb.addPoint(Ink.Point.create(tp.x, tp.y, tp.t));
-                    if (tp.x < minX) minX = tp.x;
-                    if (tp.x > maxX) maxX = tp.x;
-                    if (tp.y < minY) minY = tp.y;
-                    if (tp.y > maxY) maxY = tp.y;
-                }
-                ib.addStroke(sb.build());
+                lineSnaps.add(penSnaps.get(idx));
+                float[] b = boundsList.get(idx);
+                if (b[0] < minX) minX = b[0];
+                if (b[1] < minY) minY = b[1];
+                if (b[2] > maxX) maxX = b[2];
+                if (b[3] > maxY) maxY = b[3];
             }
-            result.add(new HandwritingEngine.LineChunk(
-                    ib.build(),
-                    (maxX - minX) + dp(16f),
-                    (maxY - minY) + dp(16f)
-            ));
+            Ink safeInk = HandwritingEngine.buildSafeInk(lineSnaps);
+            if (safeInk != null) {
+                float w = getWidth() > 0 ? Math.max(1f, (maxX - minX) + dp(16f)) : 0f;
+                float h = getHeight() > 0 ? Math.max(1f, (maxY - minY) + dp(16f)) : 0f;
+                result.add(new HandwritingEngine.LineChunk(safeInk, w, h));
+            }
         }
         return result;
     }
 
     public void removeAllPenStrokes() {
-        boolean removed = false;
-        for (Stroke s : strokes) {
-            if (s.tool == Tool.PEN) {
-                removed = true;
-                break;
+        runOnUi(() -> {
+            boolean removed = false;
+            for (Stroke s : strokes) {
+                if (s.tool == Tool.PEN) {
+                    removed = true;
+                    break;
+                }
             }
+            if (!removed) return;
+            pushUndoSnapshot();
+            strokes.removeIf(s -> s.tool == Tool.PEN);
+            redoStack.clear();
+            notifyHistoryChanged();
+            notifyContentChanged();
+            invalidate();
+        });
+    }
+
+    private void runOnUi(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            handler.post(action);
         }
-        if (!removed) return;
-        pushUndoSnapshot();
-        strokes.removeIf(s -> s.tool == Tool.PEN);
-        redoStack.clear();
-        notifyHistoryChanged();
-        notifyContentChanged();
-        invalidate();
     }
 
     // ---- JSON Serialization (Notebooks & PDF Page Annotations) ----

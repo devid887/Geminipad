@@ -205,6 +205,7 @@ public class OverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        CrashGuard.install(this);
         prefs = new BubblePrefs(this);
         appliedTheme = prefs.getAppTheme();
         palette = ThemePalette.forTheme(appliedTheme);

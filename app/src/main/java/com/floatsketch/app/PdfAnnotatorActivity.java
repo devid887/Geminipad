@@ -142,6 +142,7 @@ public class PdfAnnotatorActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CrashGuard.install(this);
         prefs = new BubblePrefs(this);
         palette = prefs.getPalette();
 
@@ -181,12 +182,14 @@ public class PdfAnnotatorActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (sketchView != null) sketchView.cancelPendingInkFlush();
         handler.removeCallbacks(autoSaveRunnable);
         saveAllSync();
     }
 
     @Override
     protected void onDestroy() {
+        if (sketchView != null) sketchView.cancelPendingInkFlush();
         handler.removeCallbacksAndMessages(null);
         closePdfResources();
         ioExecutor.shutdown();
@@ -529,23 +532,32 @@ public class PdfAnnotatorActivity extends Activity {
                 new HandwritingEngine.Callback() {
                     @Override
                     public void onDownloading(String statusMessage) {
-                        refreshPackStatusUi();
-                        Toast.makeText(PdfAnnotatorActivity.this, statusMessage, Toast.LENGTH_SHORT).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(PdfAnnotatorActivity.this, statusMessage, Toast.LENGTH_SHORT).show();
+                        });
                     }
 
                     @Override
                     public void onResult(String recognizedText) {
-                        refreshPackStatusUi();
-                        sketchView.clearInkBuffer();
-                        lastOcrText = recognizedText;
-                        ocrTextView.setText(recognizedText);
-                        ocrBar.setVisibility(View.VISIBLE);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            if (sketchView != null) sketchView.clearInkBuffer();
+                            lastOcrText = recognizedText;
+                            ocrTextView.setText(recognizedText);
+                            ocrBar.setVisibility(View.VISIBLE);
+                        });
                     }
 
                     @Override
                     public void onError(String message) {
-                        refreshPackStatusUi();
-                        Toast.makeText(PdfAnnotatorActivity.this, message, Toast.LENGTH_LONG).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(PdfAnnotatorActivity.this, message, Toast.LENGTH_LONG).show();
+                        });
                     }
                 });
     }
@@ -556,26 +568,35 @@ public class PdfAnnotatorActivity extends Activity {
             Toast.makeText(this, "Write a margin note with the pen first", Toast.LENGTH_SHORT).show();
             return;
         }
-        HandwritingEngine.recognizeLines(this, chunks, null, prefs.isOfflineMode(),
+        HandwritingEngine.recognizeLines(this, chunks, "", prefs.isOfflineMode(),
                 new HandwritingEngine.Callback() {
                     @Override
                     public void onDownloading(String statusMessage) {
-                        refreshPackStatusUi();
-                        Toast.makeText(PdfAnnotatorActivity.this, statusMessage, Toast.LENGTH_LONG).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(PdfAnnotatorActivity.this, statusMessage, Toast.LENGTH_LONG).show();
+                        });
                     }
 
                     @Override
                     public void onResult(String recognizedText) {
-                        refreshPackStatusUi();
-                        lastOcrText = recognizedText;
-                        ocrTextView.setText(recognizedText);
-                        ocrBar.setVisibility(View.VISIBLE);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            lastOcrText = recognizedText;
+                            ocrTextView.setText(recognizedText);
+                            ocrBar.setVisibility(View.VISIBLE);
+                        });
                     }
 
                     @Override
                     public void onError(String message) {
-                        refreshPackStatusUi();
-                        Toast.makeText(PdfAnnotatorActivity.this, message, Toast.LENGTH_LONG).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(PdfAnnotatorActivity.this, message, Toast.LENGTH_LONG).show();
+                        });
                     }
                 });
     }
@@ -862,6 +883,7 @@ public class PdfAnnotatorActivity extends Activity {
 
     private void switchPage(int target) {
         if (target < 0 || target >= virtualPages.size() || target == currentVirtualIndex) return;
+        if (sketchView != null) sketchView.cancelPendingInkFlush();
         captureCurrentPageToMemory();
         renderVirtualPage(target);
         scheduleAutoSave();

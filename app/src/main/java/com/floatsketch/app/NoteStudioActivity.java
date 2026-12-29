@@ -135,6 +135,7 @@ public class NoteStudioActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CrashGuard.install(this);
         prefs = new BubblePrefs(this);
         palette = prefs.getPalette();
 
@@ -158,12 +159,14 @@ public class NoteStudioActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (sketchView != null) sketchView.cancelPendingInkFlush();
         handler.removeCallbacks(autoSaveRunnable);
         persistNotebookSync();
     }
 
     @Override
     protected void onDestroy() {
+        if (sketchView != null) sketchView.cancelPendingInkFlush();
         handler.removeCallbacksAndMessages(null);
         ioExecutor.shutdown();
         super.onDestroy();
@@ -787,27 +790,36 @@ public class NoteStudioActivity extends Activity {
                 new HandwritingEngine.Callback() {
                     @Override
                     public void onDownloading(String statusMessage) {
-                        refreshPackStatusUi();
-                        Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_SHORT).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_SHORT).show();
+                        });
                     }
 
                     @Override
                     public void onResult(String recognizedText) {
-                        refreshPackStatusUi();
-                        sketchView.clearInkBuffer();
-                        appendTextToDocument(recognizedText, false);
-                        if (currentDocMode.equals(DOC_DRAW)) {
-                            lastOcrText = recognizedText;
-                            ocrTextView.setText("Added to Text Page: " + recognizedText);
-                            ocrBar.setVisibility(View.VISIBLE);
-                        }
-                        scheduleAutoSave();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            if (DOC_DRAW.equals(currentDocMode)) {
+                                setDocMode(DOC_HYBRID);
+                            }
+                            appendTextToDocument(recognizedText, false);
+                            if (sketchView != null) {
+                                sketchView.clearInkBuffer();
+                            }
+                            scheduleAutoSave();
+                        });
                     }
 
                     @Override
                     public void onError(String message) {
-                        refreshPackStatusUi();
-                        Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show();
+                        });
                     }
                 });
     }
@@ -824,22 +836,31 @@ public class NoteStudioActivity extends Activity {
                 new HandwritingEngine.Callback() {
                     @Override
                     public void onDownloading(String statusMessage) {
-                        refreshPackStatusUi();
-                        Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_LONG).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_LONG).show();
+                        });
                     }
 
                     @Override
                     public void onResult(String recognizedText) {
-                        refreshPackStatusUi();
-                        lastOcrText = recognizedText;
-                        ocrTextView.setText(recognizedText);
-                        ocrBar.setVisibility(View.VISIBLE);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            lastOcrText = recognizedText;
+                            ocrTextView.setText(recognizedText);
+                            ocrBar.setVisibility(View.VISIBLE);
+                        });
                     }
 
                     @Override
                     public void onError(String message) {
-                        refreshPackStatusUi();
-                        Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            refreshPackStatusUi();
+                            Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show();
+                        });
                     }
                 });
     }
@@ -1097,6 +1118,7 @@ public class NoteStudioActivity extends Activity {
 
     private void switchPage(int targetIndex) {
         if (targetIndex < 0 || targetIndex >= pages.size() || targetIndex == currentPageIndex) return;
+        if (sketchView != null) sketchView.cancelPendingInkFlush();
         captureCurrentPageToMemory();
         currentPageIndex = targetIndex;
         applyCurrentPageToViews();

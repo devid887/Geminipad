@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CrashGuard.install(this);
         prefs = new BubblePrefs(this);
         palette = prefs.getPalette();
         wideScreen = getResources().getConfiguration().screenWidthDp >= 600;
@@ -143,6 +144,7 @@ public class MainActivity extends Activity {
         refreshStatus();
         refreshLibrary();
         checkHandwritingPack();
+        CrashGuard.showPendingCrashDialogIfAny(this, palette);
     }
 
     @Override
@@ -342,7 +344,7 @@ public class MainActivity extends Activity {
         );
         outer.addView(content, contentLp);
 
-        content.addView(buildHeader("FloatSketch", "5.0.1", true), matchWrap());
+        content.addView(buildHeader("FloatSketch", "5.0.2", true), matchWrap());
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Editorial notes, PDF annotations & quiet screen sketching");
