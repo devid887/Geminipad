@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -49,11 +50,14 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 
 /**
- * Lightweight one-shot foreground mediaProjection service used exclusively in
- * Live mode to capture the underlying screen cleanly (380ms settle, 2nd-frame
- * preference with 1st-frame fallback, top status-bar auto-crop), composite the
- * user's transparent ink bitmap at exact coordinates, dispatch Copy / Share /
- * Save to Gallery, purge older cached PNGs, release projection resources, and stop.
+ * Foreground mediaProjection service supporting FloatSketch v5.1 Live Session Mode:
+ * - When Live Session Mode ("Ask Once Per Session") is ON, holds ONE persistent
+ *   MediaProjection + VirtualDisplay + ImageReader(maxImages = 2) across multiple
+ *   Copy/Share captures with zero repeated permission dialogs.
+ * - Handles onCapturedContentResize(w, h) cleanly (recreates ImageReader, resizes
+ *   VirtualDisplay, swaps Surface without re-prompting).
+ * - Cleans up cleanly inside MediaProjection.Callback.onStop() or ACTION_END_SESSION.
+ * - When Live Session Mode is OFF ("Ask Every Time"), behaves as one-shot capture.
  */
 public class ScreenCaptureService extends Service {
 
@@ -69,19 +73,24 @@ public class ScreenCaptureService extends Service {
 
     public static final String EXTRA_RESULT_CODE = "extra_result_code";
     public static final String EXTRA_RESULT_DATA = "extra_result_data";
+    public static final String ACTION_END_SESSION = "com.floatsketch.app.action.END_CAPTURE_SESSION";
 
     private static final String CHANNEL_ID = "floatsketch_capture_channel";
     private static final int NOTIFICATION_ID = 102;
     private static final String SKETCHES_DIR = "sketches";
     private static final String GALLERY_SUBDIR = "FloatSketch";
 
-    private static final long CAPTURE_DELAY_MS = 380L;
-    private static final long SECOND_FRAME_WAIT_MS = 300L;
+    private static final long INITIAL_CAPTURE_DELAY_MS = 380L;
+    private static final long SESSION_CAPTURE_DELAY_MS = 180L;
+    private static final long SECOND_FRAME_WAIT_MS = 260L;
     private static final long CAPTURE_TIMEOUT_MS = 2200L;
     private static final float FALLBACK_PADDING_DP = 48f;
     private static final int MAX_FALLBACK_SIDE_PX = 2400;
 
-    // Static in-process handoff avoids passing large bitmaps via Intent extras.
+    // Live in-process session reference (never leaks across processes)
+    private static volatile ScreenCaptureService activeInstance;
+
+    // Pending capture payload handoff (avoids putting large bitmaps into Intent extras)
     private static Bitmap pendingInkBitmap;
     private static int pendingOffsetX;
     private static int pendingOffsetY;
@@ -104,9 +113,12 @@ public class ScreenCaptureService extends Service {
 
     private int displayWidth;
     private int displayHeight;
-    private long earliestFrameTimeMs;
+    private int densityDpi;
+    private boolean keepSessionAlive = true;
+    private boolean sessionReady = false;
     private boolean captureInProgress = false;
-    private boolean frameHandled = false;
+    private boolean frameHandled = true;
+    private long earliestFrameTimeMs;
     private int postDelayFrameCount = 0;
     private Bitmap firstCapturedFrame;
 
@@ -127,11 +139,14 @@ public class ScreenCaptureService extends Service {
                 return;
             }
             frameHandled = true;
+            captureInProgress = false;
             Bitmap fallbackInk = consumeSessionInk();
-            releaseProjectionResources();
             exportFallbackCard(this, fallbackInk, sessionAction, "Capture timed out — saved sketch card");
             notifyAndClearCallback();
-            stopSelf();
+            if (!keepSessionAlive) {
+                releaseProjectionResources();
+                stopSelf();
+            }
         }
     };
 
@@ -143,6 +158,11 @@ public class ScreenCaptureService extends Service {
             }
         }
     };
+
+    public static boolean hasActiveSession() {
+        ScreenCaptureService inst = activeInstance;
+        return inst != null && inst.sessionReady && inst.mediaProjection != null && inst.virtualDisplay != null;
+    }
 
     public static void prepareSession(Bitmap inkBitmap, int offsetX, int offsetY,
                                       int statusBarHeight, ExportAction action,
@@ -165,6 +185,35 @@ public class ScreenCaptureService extends Service {
         ContextCompat.startForegroundService(context, serviceIntent);
     }
 
+    /**
+     * Reuses the already-active persistent MediaProjection + VirtualDisplay session
+     * to grab a clean frame with zero repeated permission dialogs.
+     */
+    public static boolean captureFromActiveSession(Bitmap inkBitmap, int offsetX, int offsetY,
+                                                   int statusBarHeight, ExportAction action,
+                                                   SessionCallback callback) {
+        ScreenCaptureService inst = activeInstance;
+        if (inst == null || !inst.sessionReady || inst.mediaProjection == null || inst.virtualDisplay == null) {
+            return false;
+        }
+        prepareSession(inkBitmap, offsetX, offsetY, statusBarHeight, action, callback);
+        inst.mainHandler.post(() -> inst.beginCaptureCycle(SESSION_CAPTURE_DELAY_MS, true));
+        return true;
+    }
+
+    public static void endActiveSession(Context context) {
+        ScreenCaptureService inst = activeInstance;
+        if (inst != null) {
+            Intent stop = new Intent(context, ScreenCaptureService.class);
+            stop.setAction(ACTION_END_SESSION);
+            try {
+                context.startService(stop);
+            } catch (RuntimeException ignored) {
+                context.stopService(new Intent(context, ScreenCaptureService.class));
+            }
+        }
+    }
+
     public static void handleCaptureCancelled(Context context) {
         Bitmap ink = pendingInkBitmap;
         ExportAction action = pendingAction;
@@ -184,9 +233,7 @@ public class ScreenCaptureService extends Service {
      */
     public static void purgeAllCachedSketches(Context context) {
         File dir = new File(context.getCacheDir(), SKETCHES_DIR);
-        if (!dir.exists()) {
-            return;
-        }
+        if (!dir.exists()) return;
         File[] files = dir.listFiles();
         if (files != null) {
             for (File f : files) {
@@ -208,26 +255,34 @@ public class ScreenCaptureService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         createNotificationChannel();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_END_SESSION.equals(intent.getAction())) {
+            releaseProjectionResources();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
         startForegroundCompat(buildNotification());
+
+        BubblePrefs prefs = new BubblePrefs(this);
+        keepSessionAlive = prefs.isLiveSessionMode();
+
+        // If already running a valid persistent session, never call getMediaProjection() again.
+        if (sessionReady && mediaProjection != null && virtualDisplay != null) {
+            beginCaptureCycle(SESSION_CAPTURE_DELAY_MS, true);
+            return START_NOT_STICKY;
+        }
 
         if (captureInProgress) {
             return START_NOT_STICKY;
         }
-        captureInProgress = true;
 
-        sessionInkBitmap = pendingInkBitmap;
-        sessionOffsetX = pendingOffsetX;
-        sessionOffsetY = pendingOffsetY;
-        sessionStatusBarHeight = pendingStatusBarHeight;
-        sessionAction = pendingAction;
-        sessionCallback = pendingCallback;
-        pendingInkBitmap = null;
-        pendingCallback = null;
+        takePendingPayload();
 
         if (intent == null) {
             finishWithFallback("Unable to start capture — saved sketch card");
@@ -259,10 +314,11 @@ public class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
 
-        // Android 14–16 requires registering a MediaProjection.Callback BEFORE createVirtualDisplay()
+        // Android 14–16 mandates registering MediaProjection.Callback BEFORE createVirtualDisplay()
         projectionCallback = new MediaProjection.Callback() {
             @Override
             public void onStop() {
+                sessionReady = false;
                 if (!frameHandled) {
                     if (firstCapturedFrame != null) {
                         Bitmap chosen = firstCapturedFrame;
@@ -271,13 +327,27 @@ public class ScreenCaptureService extends Service {
                     } else {
                         finishWithFallback("Capture stopped — saved sketch card");
                     }
+                } else {
+                    releaseProjectionResources();
+                    stopSelf();
                 }
+            }
+
+            @Override
+            public void onCapturedContentResize(int width, int height) {
+                if (width <= 0 || height <= 0 || virtualDisplay == null || mediaProjection == null) {
+                    return;
+                }
+                if (width == displayWidth && height == displayHeight) {
+                    return;
+                }
+                resizePersistentVirtualDisplay(width, height);
             }
         };
         mediaProjection.registerCallback(projectionCallback, mainHandler);
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int densityDpi = dm.densityDpi;
+        densityDpi = dm.densityDpi;
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         if (wm != null) {
             Rect fullBounds = getMaximumDisplayBounds(wm, dm);
@@ -288,22 +358,7 @@ public class ScreenCaptureService extends Service {
             displayHeight = Math.max(1, dm.heightPixels);
         }
 
-        imageReader = ImageReader.newInstance(displayWidth, displayHeight, PixelFormat.RGBA_8888, 3);
-        earliestFrameTimeMs = SystemClock.uptimeMillis() + CAPTURE_DELAY_MS;
-
-        imageReader.setOnImageAvailableListener(reader -> {
-            if (frameHandled) {
-                return;
-            }
-            if (SystemClock.uptimeMillis() < earliestFrameTimeMs) {
-                Image early = reader.acquireLatestImage();
-                if (early != null) {
-                    early.close();
-                }
-                return;
-            }
-            tryAcquireFrame();
-        }, mainHandler);
+        imageReader = createConfiguredImageReader(displayWidth, displayHeight);
 
         try {
             virtualDisplay = mediaProjection.createVirtualDisplay(
@@ -316,19 +371,111 @@ public class ScreenCaptureService extends Service {
                     null,
                     mainHandler
             );
+            sessionReady = true;
         } catch (RuntimeException e) {
             finishWithFallback("Display capture failed — saved sketch card");
             return START_NOT_STICKY;
         }
 
-        mainHandler.postDelayed(pollFrameRunnable, CAPTURE_DELAY_MS);
-        mainHandler.postDelayed(timeoutRunnable, CAPTURE_TIMEOUT_MS);
-
+        beginCaptureCycle(INITIAL_CAPTURE_DELAY_MS, false);
         return START_NOT_STICKY;
+    }
+
+    private ImageReader createConfiguredImageReader(int width, int height) {
+        ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        reader.setOnImageAvailableListener(r -> {
+            if (frameHandled) {
+                Image stale = r.acquireLatestImage();
+                if (stale != null) stale.close();
+                return;
+            }
+            if (SystemClock.uptimeMillis() < earliestFrameTimeMs) {
+                Image early = r.acquireLatestImage();
+                if (early != null) early.close();
+                return;
+            }
+            tryAcquireFrame();
+        }, mainHandler);
+        return reader;
+    }
+
+    private void resizePersistentVirtualDisplay(int newWidth, int newHeight) {
+        displayWidth = newWidth;
+        displayHeight = newHeight;
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        densityDpi = dm.densityDpi;
+
+        ImageReader oldReader = imageReader;
+        ImageReader newReader = createConfiguredImageReader(newWidth, newHeight);
+        imageReader = newReader;
+
+        try {
+            virtualDisplay.resize(newWidth, newHeight, densityDpi);
+            virtualDisplay.setSurface(newReader.getSurface());
+        } catch (RuntimeException ignored) {
+        }
+
+        if (oldReader != null) {
+            oldReader.setOnImageAvailableListener(null, null);
+            try {
+                oldReader.close();
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void takePendingPayload() {
+        if (sessionInkBitmap != null && sessionInkBitmap != pendingInkBitmap && !sessionInkBitmap.isRecycled()) {
+            sessionInkBitmap.recycle();
+        }
+        sessionInkBitmap = pendingInkBitmap;
+        sessionOffsetX = pendingOffsetX;
+        sessionOffsetY = pendingOffsetY;
+        sessionStatusBarHeight = pendingStatusBarHeight;
+        sessionAction = pendingAction;
+        sessionCallback = pendingCallback;
+        pendingInkBitmap = null;
+        pendingCallback = null;
+    }
+
+    private void beginCaptureCycle(long settleDelayMs, boolean takePending) {
+        if (captureInProgress) {
+            return;
+        }
+        if (takePending) {
+            takePendingPayload();
+        }
+        captureInProgress = true;
+        frameHandled = false;
+        postDelayFrameCount = 0;
+        if (firstCapturedFrame != null && !firstCapturedFrame.isRecycled()) {
+            firstCapturedFrame.recycle();
+            firstCapturedFrame = null;
+        }
+
+        // Flush any stale frame before waiting for clean post-hide image
+        if (imageReader != null) {
+            try {
+                Image stale = imageReader.acquireLatestImage();
+                if (stale != null) stale.close();
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        earliestFrameTimeMs = SystemClock.uptimeMillis() + settleDelayMs;
+        mainHandler.removeCallbacks(pollFrameRunnable);
+        mainHandler.removeCallbacks(timeoutRunnable);
+        mainHandler.removeCallbacks(secondFrameFallbackRunnable);
+        mainHandler.postDelayed(pollFrameRunnable, settleDelayMs);
+        mainHandler.postDelayed(timeoutRunnable, CAPTURE_TIMEOUT_MS);
     }
 
     @Override
     public void onDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        sessionReady = false;
         mainHandler.removeCallbacksAndMessages(null);
         releaseProjectionResources();
         if (firstCapturedFrame != null && !firstCapturedFrame.isRecycled()) {
@@ -350,7 +497,7 @@ public class ScreenCaptureService extends Service {
         try {
             image = imageReader.acquireLatestImage();
             if (image == null) {
-                mainHandler.postDelayed(pollFrameRunnable, 45L);
+                mainHandler.postDelayed(pollFrameRunnable, 40L);
                 return;
             }
 
@@ -359,19 +506,20 @@ public class ScreenCaptureService extends Service {
             image = null;
 
             if (decoded == null) {
-                mainHandler.postDelayed(pollFrameRunnable, 45L);
+                mainHandler.postDelayed(pollFrameRunnable, 40L);
                 return;
             }
 
             postDelayFrameCount++;
-            if (postDelayFrameCount == 1) {
+            // In persistent session mode, a single post-hide clean frame after 180ms is instant & crisp
+            if (!keepSessionAlive && postDelayFrameCount == 1) {
                 if (firstCapturedFrame != null && !firstCapturedFrame.isRecycled()) {
                     firstCapturedFrame.recycle();
                 }
                 firstCapturedFrame = decoded;
                 mainHandler.removeCallbacks(secondFrameFallbackRunnable);
                 mainHandler.postDelayed(secondFrameFallbackRunnable, SECOND_FRAME_WAIT_MS);
-                mainHandler.postDelayed(pollFrameRunnable, 60L);
+                mainHandler.postDelayed(pollFrameRunnable, 55L);
                 return;
             }
 
@@ -402,6 +550,7 @@ public class ScreenCaptureService extends Service {
             return;
         }
         frameHandled = true;
+        captureInProgress = false;
         mainHandler.removeCallbacks(timeoutRunnable);
         mainHandler.removeCallbacks(pollFrameRunnable);
         mainHandler.removeCallbacks(secondFrameFallbackRunnable);
@@ -410,10 +559,14 @@ public class ScreenCaptureService extends Service {
         ExportAction action = sessionAction;
         int cropTop = Math.max(0, Math.min(sessionStatusBarHeight, screenBitmap.getHeight() / 4));
 
-        releaseProjectionResources();
+        if (!keepSessionAlive) {
+            releaseProjectionResources();
+        }
         compositeAndDispatch(screenBitmap, ink, sessionOffsetX, sessionOffsetY, cropTop, action);
         notifyAndClearCallback();
-        stopSelf();
+        if (!keepSessionAlive) {
+            stopSelf();
+        }
     }
 
     private Bitmap unpackImageToBitmap(Image image, int targetW, int targetH) {
@@ -421,14 +574,10 @@ public class ScreenCaptureService extends Service {
             return null;
         }
         Image.Plane[] planes = image.getPlanes();
-        if (planes == null || planes.length == 0) {
-            return null;
-        }
+        if (planes == null || planes.length == 0) return null;
         Image.Plane plane = planes[0];
         ByteBuffer buffer = plane.getBuffer();
-        if (buffer == null) {
-            return null;
-        }
+        if (buffer == null) return null;
         buffer.rewind();
 
         int imgW = Math.min(targetW, image.getWidth());
@@ -450,9 +599,7 @@ public class ScreenCaptureService extends Service {
             if (buffer.remaining() >= expectedBytes - rowPadding) {
                 Bitmap padded = Bitmap.createBitmap(paddedWidth, imgH, Bitmap.Config.ARGB_8888);
                 padded.copyPixelsFromBuffer(buffer);
-                if (paddedWidth == imgW) {
-                    return padded;
-                }
+                if (paddedWidth == imgW) return padded;
                 Bitmap cropped = Bitmap.createBitmap(padded, 0, 0, imgW, imgH);
                 padded.recycle();
                 return cropped;
@@ -463,9 +610,7 @@ public class ScreenCaptureService extends Service {
         byte[] rowBuf = new byte[Math.max(tightRowBytes, rowStride)];
         for (int row = 0; row < imgH; row++) {
             int rowStart = row * rowStride;
-            if (rowStart >= buffer.limit()) {
-                break;
-            }
+            if (rowStart >= buffer.limit()) break;
             buffer.position(rowStart);
             int readable = Math.min(rowStride, buffer.remaining());
             buffer.get(rowBuf, 0, readable);
@@ -516,6 +661,7 @@ public class ScreenCaptureService extends Service {
 
     private void finishWithFallback(String toastMessage) {
         frameHandled = true;
+        captureInProgress = false;
         mainHandler.removeCallbacksAndMessages(null);
         Bitmap ink = consumeSessionInk();
         ExportAction action = sessionAction;
@@ -540,13 +686,20 @@ public class ScreenCaptureService extends Service {
     }
 
     private void releaseProjectionResources() {
+        sessionReady = false;
         if (virtualDisplay != null) {
-            virtualDisplay.release();
+            try {
+                virtualDisplay.release();
+            } catch (RuntimeException ignored) {
+            }
             virtualDisplay = null;
         }
         if (imageReader != null) {
             imageReader.setOnImageAvailableListener(null, null);
-            imageReader.close();
+            try {
+                imageReader.close();
+            } catch (RuntimeException ignored) {
+            }
             imageReader = null;
         }
         if (mediaProjection != null) {
@@ -576,10 +729,7 @@ public class ScreenCaptureService extends Service {
         int h = inkBitmap.getHeight();
         int[] rowPixels = new int[w];
 
-        int minX = w;
-        int minY = h;
-        int maxX = -1;
-        int maxY = -1;
+        int minX = w, minY = h, maxX = -1, maxY = -1;
         double lumSum = 0.0;
         int lumCount = 0;
 
@@ -605,11 +755,7 @@ public class ScreenCaptureService extends Service {
         }
 
         int padPx = Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP,
-                FALLBACK_PADDING_DP,
-                context.getResources().getDisplayMetrics()
-        ));
-
+                TypedValue.COMPLEX_UNIT_DIP, FALLBACK_PADDING_DP, context.getResources().getDisplayMetrics()));
         int cropL = (maxX >= 0) ? Math.max(0, minX - padPx) : 0;
         int cropT = (maxY >= 0) ? Math.max(0, minY - padPx) : 0;
         int cropR = (maxX >= 0) ? Math.min(w, maxX + padPx + 1) : w;
@@ -647,14 +793,9 @@ public class ScreenCaptureService extends Service {
         if (action == ExportAction.SAVE) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 boolean saved = saveBitmapToGallery(context, bitmap);
-                Toast.makeText(
-                        context,
-                        saved ? saveToast : "Failed to save to Gallery",
-                        Toast.LENGTH_SHORT
-                ).show();
+                Toast.makeText(context, saved ? saveToast : "Failed to save to Gallery", Toast.LENGTH_SHORT).show();
                 return;
             }
-            // API 26–28 fallback: zero extra storage permissions via FileProvider share sheet
             Uri uri = saveBitmapToProvider(context, bitmap);
             dispatchUri(context, uri, true, copyToast);
             return;
@@ -663,13 +804,8 @@ public class ScreenCaptureService extends Service {
         dispatchUri(context, uri, action == ExportAction.SHARE, copyToast);
     }
 
-    /**
-     * Saves PNG directly into Pictures/FloatSketch via MediaStore (API 29+, zero permissions).
-     */
     static boolean saveBitmapToGallery(Context context, Bitmap bitmap) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return false;
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
         ContentResolver resolver = context.getContentResolver();
         String fileName = "FloatSketch_" + System.currentTimeMillis() + ".png";
 
@@ -681,9 +817,7 @@ public class ScreenCaptureService extends Service {
         values.put(MediaStore.Images.Media.IS_PENDING, 1);
 
         Uri itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-        if (itemUri == null) {
-            return false;
-        }
+        if (itemUri == null) return false;
         try (OutputStream out = resolver.openOutputStream(itemUri)) {
             if (out == null || !bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 resolver.delete(itemUri, null, null);
@@ -700,19 +834,12 @@ public class ScreenCaptureService extends Service {
         return true;
     }
 
-    /**
-     * Purges all older PNGs in cache/sketches/ and persists only the single latest sketch.
-     */
     static Uri saveBitmapToProvider(Context context, Bitmap bitmap) {
         File sketchesDir = prepareCleanSketchDir(context);
-        if (sketchesDir == null) {
-            return null;
-        }
+        if (sketchesDir == null) return null;
         File outFile = new File(sketchesDir, "floatsketch_" + System.currentTimeMillis() + ".png");
         try (FileOutputStream fos = new FileOutputStream(outFile)) {
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
-                return null;
-            }
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)) return null;
         } catch (IOException e) {
             return null;
         }
@@ -721,9 +848,7 @@ public class ScreenCaptureService extends Service {
 
     static File prepareCleanSketchDir(Context context) {
         File sketchesDir = new File(context.getCacheDir(), SKETCHES_DIR);
-        if (!sketchesDir.exists() && !sketchesDir.mkdirs()) {
-            return null;
-        }
+        if (!sketchesDir.exists() && !sketchesDir.mkdirs()) return null;
         File[] existing = sketchesDir.listFiles();
         if (existing != null) {
             for (File f : existing) {
@@ -760,7 +885,6 @@ public class ScreenCaptureService extends Service {
 
         Intent chooser = Intent.createChooser(baseShare, "Share sketch");
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-
         try {
             context.startActivity(chooser);
         } catch (ActivityNotFoundException e) {
@@ -770,67 +894,50 @@ public class ScreenCaptureService extends Service {
 
     private void createNotificationChannel() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) {
-            return;
-        }
+        if (nm == null) return;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
-                "FloatSketch Screen Capture",
-                NotificationManager.IMPORTANCE_LOW
-        );
-        channel.setDescription("Temporary notification while capturing a Live screen annotation");
+                CHANNEL_ID, "FloatSketch Screen Capture", NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription("Keeps Live screen capture ready without repeated prompts");
         channel.setShowBadge(false);
         nm.createNotificationChannel(channel);
     }
 
     private Notification buildNotification() {
+        Intent endIntent = new Intent(this, ScreenCaptureService.class);
+        endIntent.setAction(ACTION_END_SESSION);
+        PendingIntent endPi = PendingIntent.getService(
+                this, 202, endIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("FloatSketch")
-                .setContentText("Capturing screen annotation…")
+                .setSmallIcon(R.drawable.ic_qs_pencil)
+                .setContentTitle("FloatSketch Live Capture")
+                .setContentText("Ready for clean screenshots")
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End Session", endPi)
                 .build();
     }
 
     private void startForegroundCompat(Notification notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            );
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
     }
 
-    private Rect getMaximumDisplayBounds(WindowManager wm, DisplayMetrics fallbackDm) {
+    private static Rect getMaximumDisplayBounds(WindowManager wm, DisplayMetrics dm) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return wm.getMaximumWindowMetrics().getBounds();
         }
-        return getLegacyRealBounds(wm, fallbackDm);
+        return new Rect(0, 0, dm.widthPixels, dm.heightPixels);
     }
 
     @SuppressWarnings("deprecation")
-    private Rect getLegacyRealBounds(WindowManager wm, DisplayMetrics fallbackDm) {
-        DisplayMetrics real = new DisplayMetrics();
-        wm.getDefaultDisplay().getRealMetrics(real);
-        if (real.widthPixels > 0 && real.heightPixels > 0) {
-            return new Rect(0, 0, real.widthPixels, real.heightPixels);
-        }
-        return new Rect(0, 0, fallbackDm.widthPixels, fallbackDm.heightPixels);
-    }
-
-    private Intent getIntentExtraCompat(Intent intent, String key) {
+    private static Intent getIntentExtraCompat(Intent intent, String key) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             return intent.getParcelableExtra(key, Intent.class);
         }
-        return getLegacyParcelableIntent(intent, key);
-    }
-
-    @SuppressWarnings("deprecation")
-    private Intent getLegacyParcelableIntent(Intent intent, String key) {
         return intent.getParcelableExtra(key);
     }
 }

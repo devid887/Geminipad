@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- Subtle circular ring frame matching QS tile aesthetic -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2.5A9.5,9.5 0,1 1,2.5 12A9.5,9.5 0,0 1,12 2.5Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4" />
+
+    <!-- Minimalist tilted classic pencil body -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M8.6,15.4L14.5,9.5L16.7,11.7L10.8,17.6L7.3,18.7Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+
+    <!-- Banded ferrule & eraser cap -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M15.4,8.6L16.5,7.5A1.55,1.55 0,0 1,18.7 9.7L17.6,10.8"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+
+    <!-- Inner ferrule band line -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M13.6,10.4L15.8,12.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.3" />
+
+    <!-- Crisp nib tip dot -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.3,18.7L8.2,17.0L9.2,18.0Z" />
+</vector>

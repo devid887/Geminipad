@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -13,9 +15,12 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
@@ -36,6 +41,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -47,6 +53,11 @@ import com.google.mlkit.vision.digitalink.recognition.Ink;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -357,6 +368,8 @@ public class NoteStudioActivity extends Activity {
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setInkColor(ThemePalette.ESPRESSO);
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
+        sketchView.setPageGuideMode(prefs.getPageGuideMode());
+        sketchView.setLowPowerMode(prefs.isLowPowerReading());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
             if (undoBtn != null) { undoBtn.setEnabled(canUndo); undoBtn.setAlpha(canUndo ? 1f : 0.35f); }
             if (redoBtn != null) { redoBtn.setEnabled(canRedo); redoBtn.setAlpha(canRedo ? 1f : 0.35f); }
@@ -605,6 +618,21 @@ public class NoteStudioActivity extends Activity {
             }
         });
         bar.addView(titleInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (AiSettingsStore.isAiAvailable(this)) {
+            TextView aiPill = makeMenuPill("✦ AI", true);
+            aiPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            aiPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+            aiPill.setOnClickListener(v -> {
+                String txt = documentInput != null ? documentInput.getText().toString() : "";
+                Bitmap diag = sketchView != null && sketchView.hasStrokes() ? sketchView.exportToBitmap() : null;
+                AiSheetHelper.show(this, palette, txt, diag, result -> {
+                    if (currentDocMode.equals(DOC_DRAW)) setDocMode(DOC_HYBRID);
+                    appendTextToDocument(result, true);
+                });
+            });
+            bar.addView(aiPill, gap(6));
+        }
 
         savedStatusPill = new TextView(this);
         savedStatusPill.setText("Saved ✓");
@@ -860,6 +888,10 @@ public class NoteStudioActivity extends Activity {
         IconGlyphView saveBtn = makeIcon(IconGlyphView.Glyph.SAVE, "Save page to Gallery", 34);
         saveBtn.setOnClickListener(v -> exportPage(ScreenCaptureService.ExportAction.SAVE));
         row.addView(saveBtn, gap(2));
+
+        IconGlyphView pdfExportBtn = makeIcon(IconGlyphView.Glyph.EXPORT_PDF, "Export print-ready PDF", 34);
+        pdfExportBtn.setOnClickListener(v -> exportPrintReadyPdf());
+        row.addView(pdfExportBtn, gap(2));
 
         IconGlyphView shareBtn = makeIcon(IconGlyphView.Glyph.SHARE, "Share page PNG", 34);
         shareBtn.setOnClickListener(v -> exportPage(ScreenCaptureService.ExportAction.SHARE));
@@ -1518,6 +1550,31 @@ public class NoteStudioActivity extends Activity {
         patRow.addView(wr, menuItemLp());
         pScroll.addView(patRow);
         boardsMenu.addView(pScroll, prLp);
+
+        // Page Guides row (Off / A4 / Letter)
+        LinearLayout guideRow = new LinearLayout(this);
+        guideRow.setOrientation(LinearLayout.HORIZONTAL);
+        guideRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        gLp.topMargin = dp(8);
+        TextView gLbl = new TextView(this);
+        gLbl.setText("Page Guides: ");
+        gLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        gLbl.setTextColor(palette.textSecondary);
+        guideRow.addView(gLbl);
+        for (BubblePrefs.PageGuideMode gm : BubblePrefs.PageGuideMode.values()) {
+            TextView pill = makeMenuPill(gm.label, gm == sketchView.getPageGuideMode());
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            pill.setPadding(dp(10), dp(5), dp(10), dp(5));
+            pill.setOnClickListener(v -> {
+                prefs.setPageGuideMode(gm);
+                sketchView.setPageGuideMode(gm);
+                closePopovers();
+            });
+            guideRow.addView(pill, menuItemLp());
+        }
+        boardsMenu.addView(guideRow, gLp);
     }
 
     private LinearLayout buildOcrResultBar() {
@@ -1722,6 +1779,55 @@ public class NoteStudioActivity extends Activity {
             ScreenCaptureService.dispatchBitmap(this, bmp, action, "Page PNG copied", "Saved to Pictures/FloatSketch");
         } finally {
             bmp.recycle();
+        }
+    }
+
+    private void exportPrintReadyPdf() {
+        final BubblePrefs.PageGuideMode gm = prefs.getPageGuideMode();
+        final String safeName = safeTitle().replaceAll("[^a-zA-Z0-9._\\- ]+", "_").trim() + ".pdf";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOCUMENTS + File.separator + "FloatSketch");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri outUri = resolver.insert(MediaStore.Files.getContentUri("external"), values);
+            if (outUri == null) {
+                Toast.makeText(this, "Could not create PDF file", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            boolean ok = false;
+            try (OutputStream out = resolver.openOutputStream(outUri)) {
+                if (out != null) ok = sketchView.exportPaginatedPdf(out, gm);
+            } catch (IOException ignored) {
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(outUri, values, null, null);
+            Toast.makeText(this, ok ? "Saved " + safeName + " to Documents/FloatSketch" : "PDF export failed",
+                    Toast.LENGTH_LONG).show();
+        } else {
+            File dir = ScreenCaptureService.prepareCleanSketchDir(this);
+            if (dir == null) return;
+            File outFile = new File(dir, safeName);
+            boolean ok = false;
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                ok = sketchView.exportPaginatedPdf(fos, gm);
+            } catch (IOException ignored) {
+            }
+            if (ok) {
+                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", outFile);
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("application/pdf");
+                share.putExtra(Intent.EXTRA_STREAM, uri);
+                share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(share, "Share PDF"));
+            } else {
+                Toast.makeText(this, "PDF export failed", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -2037,9 +2143,16 @@ public class NoteStudioActivity extends Activity {
     private void refreshToolbarState() {
         SketchView.Tool t = sketchView.getTool();
         penBtn.setActive(t == SketchView.Tool.PEN);
+        inkToTextBtn.setVisibility(prefs.isShowWriteTextTool() ? View.VISIBLE : View.GONE);
         inkToTextBtn.setActive(t == SketchView.Tool.INK_TO_TEXT);
         hlBtn.setActive(t == SketchView.Tool.HIGHLIGHTER);
-        if (lassoBtn != null) lassoBtn.setActive(t == SketchView.Tool.LASSO);
+        if (lassoBtn != null) {
+            lassoBtn.setVisibility(prefs.isShowLassoTool() ? View.VISIBLE : View.GONE);
+            lassoBtn.setActive(t == SketchView.Tool.LASSO);
+        }
+        if (stickerBtn != null) {
+            stickerBtn.setVisibility(prefs.isShowStickerTool() ? View.VISIBLE : View.GONE);
+        }
         textBtn.setActive(t == SketchView.Tool.TEXT);
         handBtn.setActive(t == SketchView.Tool.HAND);
         eraserBtn.setActive(t == SketchView.Tool.ERASER);

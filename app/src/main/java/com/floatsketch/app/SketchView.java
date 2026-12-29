@@ -16,6 +16,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.pdf.PdfDocument;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -36,6 +37,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -406,6 +408,21 @@ public class SketchView extends View {
     private float underlayH = 0f;
     private boolean pdfPageMode = false;
     private int pdfTintColor = 0;
+    private SmartDarkFilter.Mode pdfReadingMode = SmartDarkFilter.Mode.ORIGINAL;
+    private float marginLeftPct = 0f;
+    private float marginTopPct = 0f;
+    private float marginRightPct = 0f;
+    private float marginBottomPct = 0f;
+    private boolean marginRuled = true;
+    private float cropLeft = 0f;
+    private float cropTop = 0f;
+    private float cropRight = 1f;
+    private float cropBottom = 1f;
+    private BubblePrefs.PageGuideMode pageGuideMode = BubblePrefs.PageGuideMode.OFF;
+    private boolean lowPowerMode = false;
+    private final Paint guidePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint marginLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect srcCropRect = new Rect();
 
     // Live Ink-to-Text recognition buffer
     private final List<Stroke> inkBufferStrokes = new ArrayList<>();
@@ -609,11 +626,19 @@ public class SketchView extends View {
             vw = getResources().getDisplayMetrics().widthPixels;
             vh = Math.max(1, getResources().getDisplayMetrics().heightPixels - Math.round(dp(120)));
         }
+        float mL = underlayW * marginLeftPct;
+        float mT = underlayH * marginTopPct;
+        float mR = underlayW * marginRightPct;
+        float mB = underlayH * marginBottomPct;
+        float visW = underlayW * Math.max(0.2f, cropRight - cropLeft) + mL + mR;
+        float visH = underlayH * Math.max(0.2f, cropBottom - cropTop) + mT + mB;
+        float originX = underlayW * cropLeft - mL;
+        float originY = underlayH * cropTop - mT;
         float pad = dp(12f);
-        float fit = Math.min((vw - pad * 2f) / underlayW, (vh - pad * 2f) / underlayH);
+        float fit = Math.min((vw - pad * 2f) / Math.max(1f, visW), (vh - pad * 2f) / Math.max(1f, visH));
         zoomScale = clamp(fit, MIN_ZOOM, MAX_ZOOM);
-        panX = (vw - underlayW * zoomScale) * 0.5f;
-        panY = (vh - underlayH * zoomScale) * 0.5f;
+        panX = (vw - visW * zoomScale) * 0.5f - originX * zoomScale;
+        panY = (vh - visH * zoomScale) * 0.5f - originY * zoomScale;
         notifyTransformChanged();
         invalidate();
     }
@@ -654,6 +679,51 @@ public class SketchView extends View {
     }
 
     public int getPdfTintColor() { return pdfTintColor; }
+
+    public void setPdfReadingMode(SmartDarkFilter.Mode mode) {
+        this.pdfReadingMode = (mode != null) ? mode : SmartDarkFilter.Mode.ORIGINAL;
+        this.pdfTintColor = (this.pdfReadingMode == SmartDarkFilter.Mode.WARM_PARCHMENT)
+                ? SmartDarkFilter.WARM_PARCHMENT_GLAZE : 0;
+        invalidate();
+    }
+
+    public SmartDarkFilter.Mode getPdfReadingMode() { return pdfReadingMode; }
+
+    public void setPdfMargins(float leftPct, float topPct, float rightPct, float bottomPct, boolean ruled) {
+        this.marginLeftPct = clamp(leftPct, 0f, 0.75f);
+        this.marginTopPct = clamp(topPct, 0f, 0.75f);
+        this.marginRightPct = clamp(rightPct, 0f, 0.75f);
+        this.marginBottomPct = clamp(bottomPct, 0f, 0.75f);
+        this.marginRuled = ruled;
+        if (underlayW > 0f && underlayH > 0f) fitUnderlayToView();
+        invalidate();
+    }
+
+    public void setPdfCropRect(float left, float top, float right, float bottom) {
+        this.cropLeft = clamp(left, 0f, 0.45f);
+        this.cropTop = clamp(top, 0f, 0.45f);
+        this.cropRight = clamp(right, 0.55f, 1f);
+        this.cropBottom = clamp(bottom, 0.55f, 1f);
+        if (underlayW > 0f && underlayH > 0f) fitUnderlayToView();
+        invalidate();
+    }
+
+    public void setPageGuideMode(BubblePrefs.PageGuideMode mode) {
+        this.pageGuideMode = (mode != null) ? mode : BubblePrefs.PageGuideMode.OFF;
+        invalidate();
+    }
+
+    public BubblePrefs.PageGuideMode getPageGuideMode() { return pageGuideMode; }
+
+    public void setLowPowerMode(boolean enabled) {
+        this.lowPowerMode = enabled;
+        if (enabled) pauseAnimations();
+        else resumeAnimations();
+        invalidate();
+    }
+
+    public boolean isLowPowerMode() { return lowPowerMode; }
+
     public void setPalmGuardEnabled(boolean enabled) { this.palmGuardEnabled = enabled; }
 
     public void setBoardMode(BubblePrefs.BoardMode mode) {
@@ -842,6 +912,7 @@ public class SketchView extends View {
     }
 
     public void resumeAnimations() {
+        if (lowPowerMode) return;
         for (StickerItem st : stickers) {
             st.startAnimation();
         }
@@ -1708,6 +1779,116 @@ public class SketchView extends View {
         }
     }
 
+    /**
+     * Exports infinite-canvas content across crisp A4 (595x842pt) or Letter (612x792pt)
+     * print-ready PDF pages, gently shifting horizontal cuts to nearby whitespace gaps
+     * so strokes are never sliced awkwardly mid-page.
+     */
+    public boolean exportPaginatedPdf(OutputStream out, BubblePrefs.PageGuideMode mode) {
+        BubblePrefs.PageGuideMode pageSpec = (mode != null && mode != BubblePrefs.PageGuideMode.OFF)
+                ? mode : BubblePrefs.PageGuideMode.A4_PORTRAIT;
+        int pageW = Math.round(pageSpec.widthPt);
+        int pageH = Math.round(pageSpec.heightPt);
+        float marginPt = 24f;
+        float usableW = pageW - marginPt * 2f;
+        float usableH = pageH - marginPt * 2f;
+
+        RectF content = computeContentBounds();
+        PdfDocument doc = new PdfDocument();
+        try {
+            if (content.isEmpty()) {
+                PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(pageW, pageH, 1).create();
+                PdfDocument.Page page = doc.startPage(info);
+                Canvas c = page.getCanvas();
+                c.drawColor(isLiveMode() ? ThemePalette.CREAM : boardMode.bgColor);
+                if (!isLiveMode() && boardPattern != BubblePrefs.BoardPattern.NONE) {
+                    drawBoardPattern(c, 0f, 0f, pageW, pageH, boardMode.patternColor, 1f);
+                }
+                doc.finishPage(page);
+                doc.writeTo(out);
+                return true;
+            }
+
+            float pad = exportPaddingPx * 0.6f;
+            float left = content.left - pad;
+            float top = content.top - pad;
+            float right = content.right + pad;
+            float bottom = content.bottom + pad;
+            float worldW = Math.max(1f, right - left);
+            float scale = usableW / worldW;
+            float maxSliceWorldH = usableH / Math.max(0.001f, scale);
+
+            float curY = top;
+            int pageNum = 1;
+            int maxPages = 40;
+            while (curY < bottom - 1f && pageNum <= maxPages) {
+                float targetEnd = Math.min(bottom, curY + maxSliceWorldH);
+                float cutY = (targetEnd < bottom)
+                        ? findWhitespaceCutY(curY, targetEnd, maxSliceWorldH)
+                        : bottom;
+                if (cutY <= curY + 8f) cutY = targetEnd;
+
+                PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create();
+                PdfDocument.Page page = doc.startPage(info);
+                Canvas c = page.getCanvas();
+                c.drawColor(isLiveMode() ? chooseAutoContrastBg() : boardMode.bgColor);
+                if (!isLiveMode() && boardPattern != BubblePrefs.BoardPattern.NONE) {
+                    c.save();
+                    c.translate(marginPt, marginPt);
+                    c.scale(scale, scale);
+                    c.translate(-left, -curY);
+                    drawBoardPattern(c, left, curY, right, cutY, boardMode.patternColor, scale);
+                    c.restore();
+                }
+
+                c.save();
+                c.clipRect(marginPt, marginPt, marginPt + usableW, marginPt + Math.min(usableH, (cutY - curY) * scale));
+                c.translate(marginPt, marginPt);
+                c.scale(scale, scale);
+                c.translate(-left, -curY);
+                for (Stroke s : strokes) drawStroke(c, s);
+                for (StickerItem st : stickers) drawSticker(c, st, false);
+                c.restore();
+
+                doc.finishPage(page);
+                curY = cutY;
+                pageNum++;
+            }
+
+            doc.writeTo(out);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        } finally {
+            doc.close();
+        }
+    }
+
+    private float findWhitespaceCutY(float startY, float targetEndY, float maxSliceH) {
+        float searchMin = Math.max(startY + maxSliceH * 0.65f, targetEndY - maxSliceH * 0.28f);
+        if (targetEndY <= searchMin + 12f) return targetEndY;
+
+        int bins = 24;
+        boolean[] occupied = new boolean[bins];
+        float span = targetEndY - searchMin;
+        RectF b = new RectF();
+        for (Stroke s : strokes) {
+            if (s.tool == Tool.ERASER) continue;
+            computeStrokeBounds(s, b);
+            if (b.bottom < searchMin || b.top > targetEndY) continue;
+            int i0 = Math.max(0, (int) ((b.top - searchMin) / span * bins));
+            int i1 = Math.min(bins - 1, (int) ((b.bottom - searchMin) / span * bins));
+            for (int i = i0; i <= i1; i++) occupied[i] = true;
+        }
+        // Pick the lowest empty band closest to targetEndY
+        for (int i = bins - 1; i >= 0; i--) {
+            if (!occupied[i]) {
+                return searchMin + ((i + 0.5f) / bins) * span;
+            }
+        }
+        return targetEndY;
+    }
+
     private int chooseAutoContrastBg() {
         int light = 0, dark = 0;
         for (Stroke s : strokes) {
@@ -1739,28 +1920,71 @@ public class SketchView extends View {
         }
 
         // 1. Background
-        canvas.drawColor(pdfPageMode ? 0xFFE8D5BE : boardMode.bgColor);
+        canvas.drawColor(pdfPageMode ? (pdfReadingMode == SmartDarkFilter.Mode.SMART_DARK ? 0xFF120D08 : 0xFFE8D5BE) : boardMode.bgColor);
 
-        // 2. Underlay PDF page or infinite pattern
+        // 2. Underlay PDF page (with expanded plain/ruled margins + non-destructive crop) or infinite pattern
         if (pdfPageMode && underlayBitmap != null && !underlayBitmap.isRecycled()) {
             canvas.save();
             canvas.translate(panX, panY);
             canvas.scale(zoomScale, zoomScale);
-            canvas.drawRect(4f, 6f, underlayW + 4f, underlayH + 6f, pageShadowPaint);
-            tempRect.set(0f, 0f, underlayW, underlayH);
-            canvas.drawBitmap(underlayBitmap, null, tempRect, bitmapPaint);
+
+            float mL = underlayW * marginLeftPct;
+            float mT = underlayH * marginTopPct;
+            float mR = underlayW * marginRightPct;
+            float mB = underlayH * marginBottomPct;
+            float pageL = underlayW * cropLeft - mL;
+            float pageT = underlayH * cropTop - mT;
+            float pageR = underlayW * cropRight + mR;
+            float pageB = underlayH * cropBottom + mB;
+
+            canvas.drawRect(pageL + 4f, pageT + 6f, pageR + 4f, pageB + 6f, pageShadowPaint);
+
+            // Margin sheet background
+            fillPaint.setXfermode(null);
+            int marginBg = (pdfReadingMode == SmartDarkFilter.Mode.SMART_DARK)
+                    ? 0xFF1E160D
+                    : (pdfReadingMode == SmartDarkFilter.Mode.WARM_PARCHMENT ? ThemePalette.CREAM : Color.WHITE);
+            fillPaint.setColor(marginBg);
+            canvas.drawRect(pageL, pageT, pageR, pageB, fillPaint);
+
+            // Optional ruled lines in expanded margins
+            if (marginRuled && (mL > 1f || mT > 1f || mR > 1f || mB > 1f)) {
+                marginLinePaint.setColor(pdfReadingMode == SmartDarkFilter.Mode.SMART_DARK ? 0x33E4C7AB : 0x33765A40);
+                marginLinePaint.setStrokeWidth(Math.max(0.75f, 1f / Math.max(0.3f, zoomScale)));
+                float step = Math.max(18f, underlayH / 32f);
+                for (float ry = pageT + step; ry < pageB; ry += step) {
+                    canvas.drawLine(pageL + 6f, ry, pageR - 6f, ry, marginLinePaint);
+                }
+            }
+
+            // Draw cropped portion of the PDF page bitmap cleanly
+            int bw = underlayBitmap.getWidth();
+            int bh = underlayBitmap.getHeight();
+            srcCropRect.set(
+                    Math.round(bw * cropLeft),
+                    Math.round(bh * cropTop),
+                    Math.max(Math.round(bw * cropLeft) + 1, Math.round(bw * cropRight)),
+                    Math.max(Math.round(bh * cropTop) + 1, Math.round(bh * cropBottom))
+            );
+            tempRect.set(underlayW * cropLeft, underlayH * cropTop, underlayW * cropRight, underlayH * cropBottom);
+            canvas.drawBitmap(underlayBitmap, srcCropRect, tempRect, bitmapPaint);
             if (pdfTintColor != 0) {
                 fillPaint.setXfermode(null);
                 fillPaint.setColor(pdfTintColor);
                 canvas.drawRect(tempRect, fillPaint);
             }
             canvas.restore();
-        } else if (boardPattern != BubblePrefs.BoardPattern.NONE) {
+        } else {
             canvas.save();
             canvas.translate(panX, panY);
             canvas.scale(zoomScale, zoomScale);
-            drawBoardPattern(canvas, toWorldX(0f), toWorldY(0f), toWorldX(viewW), toWorldY(viewH),
-                    boardMode.patternColor, zoomScale);
+            if (boardPattern != BubblePrefs.BoardPattern.NONE) {
+                drawBoardPattern(canvas, toWorldX(0f), toWorldY(0f), toWorldX(viewW), toWorldY(viewH),
+                        boardMode.patternColor, zoomScale);
+            }
+            if (pageGuideMode != BubblePrefs.PageGuideMode.OFF) {
+                drawPageGuides(canvas, toWorldX(0f), toWorldY(0f), toWorldX(viewW), toWorldY(viewH));
+            }
             canvas.restore();
         }
 
@@ -1778,6 +2002,29 @@ public class SketchView extends View {
 
         // 4. Selection chrome, lasso loop, and eraser outline in screen space
         drawOverlays(canvas);
+    }
+
+    private void drawPageGuides(Canvas canvas, float wLeft, float wTop, float wRight, float wBottom) {
+        if (pageGuideMode == BubblePrefs.PageGuideMode.OFF) return;
+        float gw = pageGuideMode.widthPt * 1.4f;
+        float gh = pageGuideMode.heightPt * 1.4f;
+        if (gw <= 1f || gh <= 1f) return;
+
+        guidePaint.setStyle(Paint.Style.STROKE);
+        guidePaint.setColor(boardMode.isLight ? 0x55765A40 : 0x55E4C7AB);
+        guidePaint.setStrokeWidth(Math.max(1f, dp(1f) / Math.max(0.25f, zoomScale)));
+        float dash = dp(7f) / Math.max(0.25f, zoomScale);
+        guidePaint.setPathEffect(new DashPathEffect(new float[] { dash, dash * 0.8f }, 0f));
+
+        float startX = (float) Math.floor(wLeft / gw) * gw;
+        float startY = (float) Math.floor(wTop / gh) * gh;
+        for (float x = startX; x <= wRight; x += gw) {
+            canvas.drawLine(x, wTop, x, wBottom, guidePaint);
+        }
+        for (float y = startY; y <= wBottom; y += gh) {
+            canvas.drawLine(wLeft, y, wRight, y, guidePaint);
+        }
+        guidePaint.setPathEffect(null);
     }
 
     private void drawOverlays(Canvas canvas) {

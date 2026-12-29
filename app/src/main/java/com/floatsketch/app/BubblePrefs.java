@@ -165,6 +165,31 @@ public final class BubblePrefs {
         }
     }
 
+    public enum PageGuideMode {
+        OFF("Off", 0f, 0f),
+        A4_PORTRAIT("A4", 595f, 842f),
+        LETTER_PORTRAIT("Letter", 612f, 792f);
+
+        public final String label;
+        public final float widthPt;
+        public final float heightPt;
+
+        PageGuideMode(String label, float widthPt, float heightPt) {
+            this.label = label;
+            this.widthPt = widthPt;
+            this.heightPt = heightPt;
+        }
+
+        public static PageGuideMode fromName(String name) {
+            if (name != null) {
+                for (PageGuideMode m : values()) {
+                    if (m.name().equalsIgnoreCase(name)) return m;
+                }
+            }
+            return OFF;
+        }
+    }
+
     private static final String KEY_APP_THEME = "appTheme";
     private static final String KEY_STYLE = "style";
     private static final String KEY_COLOR_HEX = "colorHex";
@@ -174,10 +199,19 @@ public final class BubblePrefs {
     private static final String KEY_DEFAULT_BOARD_MODE = "defaultBoardMode";
     private static final String KEY_LEGACY_CANVAS_MODE = "defaultCanvasMode";
     private static final String KEY_DEFAULT_PATTERN = "defaultBoardPattern";
+    private static final String KEY_PAGE_GUIDE = "pageGuideMode";
     private static final String KEY_PALM_GUARD = "palmGuard";
     private static final String KEY_WRIST_REST_ENABLED = "wristRestEnabled";
     private static final String KEY_WRIST_REST_FRACTION = "wristRestFraction";
     private static final String KEY_OFFLINE_MODE = "offlineMode";
+    private static final String KEY_LIVE_SESSION_MODE = "liveSessionMode";
+    private static final String KEY_QUICK_DRAW_NO_BUBBLE = "quickDrawNoBubble";
+    private static final String KEY_LOW_POWER_READING = "lowPowerReading";
+    private static final String KEY_SHOW_LASSO = "tbShowLasso";
+    private static final String KEY_SHOW_STICKER = "tbShowSticker";
+    private static final String KEY_SHOW_WRITE_TEXT = "tbShowWriteText";
+    private static final String KEY_SHOW_SHAPES = "tbShowShapes";
+    private static final String KEY_SHOW_MARGIN = "tbShowMargin";
     private static final String KEY_CUSTOM_SWATCHES = "customSwatches";
     private static final String KEY_PEN_ENGINE = "penEngine";
     private static final String KEY_HIGHLIGHTER_ENGINE = "highlighterEngine";
@@ -301,12 +335,59 @@ public final class BubblePrefs {
     }
 
     public boolean isOfflineMode() {
-        return prefs.getBoolean(KEY_OFFLINE_MODE, false);
+        return prefs.getBoolean(KEY_OFFLINE_MODE, true);
     }
 
     public void setOfflineMode(boolean offline) {
         prefs.edit().putBoolean(KEY_OFFLINE_MODE, offline).apply();
     }
+
+    public boolean isLiveSessionMode() {
+        return prefs.getBoolean(KEY_LIVE_SESSION_MODE, true);
+    }
+
+    public void setLiveSessionMode(boolean enabled) {
+        prefs.edit().putBoolean(KEY_LIVE_SESSION_MODE, enabled).apply();
+    }
+
+    public boolean isQuickDrawNoBubble() {
+        return prefs.getBoolean(KEY_QUICK_DRAW_NO_BUBBLE, false);
+    }
+
+    public void setQuickDrawNoBubble(boolean enabled) {
+        prefs.edit().putBoolean(KEY_QUICK_DRAW_NO_BUBBLE, enabled).apply();
+    }
+
+    public boolean isLowPowerReading() {
+        return prefs.getBoolean(KEY_LOW_POWER_READING, false);
+    }
+
+    public void setLowPowerReading(boolean enabled) {
+        prefs.edit().putBoolean(KEY_LOW_POWER_READING, enabled).apply();
+    }
+
+    public PageGuideMode getPageGuideMode() {
+        return PageGuideMode.fromName(prefs.getString(KEY_PAGE_GUIDE, PageGuideMode.OFF.name()));
+    }
+
+    public void setPageGuideMode(PageGuideMode mode) {
+        prefs.edit().putString(KEY_PAGE_GUIDE, (mode != null ? mode : PageGuideMode.OFF).name()).apply();
+    }
+
+    public boolean isShowLassoTool() { return prefs.getBoolean(KEY_SHOW_LASSO, true); }
+    public void setShowLassoTool(boolean show) { prefs.edit().putBoolean(KEY_SHOW_LASSO, show).apply(); }
+
+    public boolean isShowStickerTool() { return prefs.getBoolean(KEY_SHOW_STICKER, true); }
+    public void setShowStickerTool(boolean show) { prefs.edit().putBoolean(KEY_SHOW_STICKER, show).apply(); }
+
+    public boolean isShowWriteTextTool() { return prefs.getBoolean(KEY_SHOW_WRITE_TEXT, true); }
+    public void setShowWriteTextTool(boolean show) { prefs.edit().putBoolean(KEY_SHOW_WRITE_TEXT, show).apply(); }
+
+    public boolean isShowShapesTool() { return prefs.getBoolean(KEY_SHOW_SHAPES, true); }
+    public void setShowShapesTool(boolean show) { prefs.edit().putBoolean(KEY_SHOW_SHAPES, show).apply(); }
+
+    public boolean isShowMarginTool() { return prefs.getBoolean(KEY_SHOW_MARGIN, true); }
+    public void setShowMarginTool(boolean show) { prefs.edit().putBoolean(KEY_SHOW_MARGIN, show).apply(); }
 
     public String getPenEngineName() {
         return prefs.getString(KEY_PEN_ENGINE, "BALLPOINT");

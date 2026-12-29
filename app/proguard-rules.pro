@@ -22,6 +22,9 @@
 -keepclassmembers enum com.floatsketch.app.BubblePrefs$AppTheme { *; }
 -keepclassmembers enum com.floatsketch.app.BubblePrefs$BoardMode { *; }
 -keepclassmembers enum com.floatsketch.app.BubblePrefs$BoardPattern { *; }
+-keepclassmembers enum com.floatsketch.app.BubblePrefs$PageGuideMode { *; }
+-keepclassmembers enum com.floatsketch.app.SmartDarkFilter$Mode { *; }
+-keepclassmembers enum com.floatsketch.app.AiSettingsStore$Provider { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$Tool { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$PenEngine { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$HighlighterEngine { *; }

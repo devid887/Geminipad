@@ -99,6 +99,16 @@ public final class LibraryStore {
         public int lastPageIndex;
         public final List<Integer> bookmarks;
         public final List<InsertedNotePage> insertedNotePages;
+        public String readingMode;
+        public float marginLeftPct;
+        public float marginTopPct;
+        public float marginRightPct;
+        public float marginBottomPct;
+        public boolean marginRuled;
+        public float cropLeft;
+        public float cropTop;
+        public float cropRight;
+        public float cropBottom;
         public long updatedAt;
 
         public PdfEntry(String id, String title, String localPath, String coverPath,
@@ -114,7 +124,27 @@ public final class LibraryStore {
             this.lastPageIndex = lastPageIndex;
             this.bookmarks = bookmarks != null ? bookmarks : new ArrayList<>();
             this.insertedNotePages = insertedNotePages != null ? insertedNotePages : new ArrayList<>();
+            this.readingMode = SmartDarkFilter.Mode.ORIGINAL.name();
+            this.marginLeftPct = 0f;
+            this.marginTopPct = 0f;
+            this.marginRightPct = 0f;
+            this.marginBottomPct = 0f;
+            this.marginRuled = true;
+            this.cropLeft = 0f;
+            this.cropTop = 0f;
+            this.cropRight = 1f;
+            this.cropBottom = 1f;
             this.updatedAt = updatedAt;
+        }
+
+        public boolean hasMargins() {
+            return marginLeftPct > 0.001f || marginTopPct > 0.001f
+                    || marginRightPct > 0.001f || marginBottomPct > 0.001f;
+        }
+
+        public boolean hasCrop() {
+            return cropLeft > 0.005f || cropTop > 0.005f
+                    || cropRight < 0.995f || cropBottom < 0.995f;
         }
 
         public int getTotalVirtualPages() {
@@ -130,6 +160,16 @@ public final class LibraryStore {
                 o.put("coverPath", coverPath != null ? coverPath : "");
                 o.put("pageCount", pageCount);
                 o.put("lastPageIndex", lastPageIndex);
+                o.put("readingMode", readingMode != null ? readingMode : SmartDarkFilter.Mode.ORIGINAL.name());
+                o.put("marginLeftPct", marginLeftPct);
+                o.put("marginTopPct", marginTopPct);
+                o.put("marginRightPct", marginRightPct);
+                o.put("marginBottomPct", marginBottomPct);
+                o.put("marginRuled", marginRuled);
+                o.put("cropLeft", cropLeft);
+                o.put("cropTop", cropTop);
+                o.put("cropRight", cropRight);
+                o.put("cropBottom", cropBottom);
                 o.put("updatedAt", updatedAt);
                 JSONArray bmArr = new JSONArray();
                 for (Integer bm : bookmarks) {
@@ -162,7 +202,7 @@ public final class LibraryStore {
                     if (no != null) nps.add(InsertedNotePage.fromJson(no));
                 }
             }
-            return new PdfEntry(
+            PdfEntry e = new PdfEntry(
                     o.optString("id"),
                     o.optString("title", "PDF Document"),
                     o.optString("localPath"),
@@ -173,6 +213,17 @@ public final class LibraryStore {
                     nps,
                     o.optLong("updatedAt", 0L)
             );
+            e.readingMode = o.optString("readingMode", SmartDarkFilter.Mode.ORIGINAL.name());
+            e.marginLeftPct = (float) o.optDouble("marginLeftPct", 0.0);
+            e.marginTopPct = (float) o.optDouble("marginTopPct", 0.0);
+            e.marginRightPct = (float) o.optDouble("marginRightPct", 0.0);
+            e.marginBottomPct = (float) o.optDouble("marginBottomPct", 0.0);
+            e.marginRuled = o.optBoolean("marginRuled", true);
+            e.cropLeft = (float) Math.max(0.0, Math.min(0.45, o.optDouble("cropLeft", 0.0)));
+            e.cropTop = (float) Math.max(0.0, Math.min(0.45, o.optDouble("cropTop", 0.0)));
+            e.cropRight = (float) Math.max(0.55, Math.min(1.0, o.optDouble("cropRight", 1.0)));
+            e.cropBottom = (float) Math.max(0.55, Math.min(1.0, o.optDouble("cropBottom", 1.0)));
+            return e;
         }
     }
 

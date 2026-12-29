@@ -62,7 +62,10 @@ public class MainActivity extends Activity {
 
     private static final int REQ_POST_NOTIFICATIONS = 501;
     private static final int REQ_OPEN_PDF = 502;
+    private static final int REQ_BACKUP_EXPORT = 503;
+    private static final int REQ_BACKUP_RESTORE = 504;
     private static final String STATE_TAB = "state_active_tab";
+    private static final String STATE_SPLASH_SHOWN = "state_splash_shown";
     private static final int TAB_STUDIO = 0;
     private static final int TAB_LIBRARY = 1;
     private static final int FILTER_ALL = 0;
@@ -77,6 +80,7 @@ public class MainActivity extends Activity {
     private ThemePalette palette;
     private int activeTab = TAB_STUDIO;
     private int libraryFilter = FILTER_ALL;
+    private boolean splashShown = false;
 
     // Navigation containers
     private ScrollView studioScroll;
@@ -107,6 +111,7 @@ public class MainActivity extends Activity {
     private Switch autoDimSwitch;
     private Switch palmGuardSwitch;
     private Switch offlineModeSwitch;
+    private View aiConfigCard;
     private TextView packStatusPill;
 
     // Library dynamic containers
@@ -127,6 +132,7 @@ public class MainActivity extends Activity {
 
         if (savedInstanceState != null) {
             activeTab = savedInstanceState.getInt(STATE_TAB, TAB_STUDIO);
+            splashShown = savedInstanceState.getBoolean(STATE_SPLASH_SHOWN, false);
         }
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -135,9 +141,25 @@ public class MainActivity extends Activity {
         controller.setAppearanceLightStatusBars(!palette.isDark);
         controller.setAppearanceLightNavigationBars(!palette.isDark);
 
+        FrameLayout outerHost = new FrameLayout(this);
         View rootView = buildRootView();
-        rootView.setFilterTouchesWhenObscured(true);
-        setContentView(rootView);
+        outerHost.addView(rootView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        if (!splashShown) {
+            splashShown = true;
+            View splash = buildSplashOverlay();
+            outerHost.addView(splash, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            uiHandler.postDelayed(() -> splash.animate()
+                    .alpha(0f)
+                    .setDuration(420)
+                    .withEndAction(() -> outerHost.removeView(splash))
+                    .start(), 680);
+        }
+
+        outerHost.setFilterTouchesWhenObscured(true);
+        setContentView(outerHost);
 
         switchTab(activeTab);
         refreshStudioUi();
@@ -151,6 +173,7 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt(STATE_TAB, activeTab);
+        outState.putBoolean(STATE_SPLASH_SHOWN, splashShown);
     }
 
     @Override
@@ -186,24 +209,39 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_OPEN_PDF && resultCode == RESULT_OK && data != null) {
-            Uri uri = data.getData();
-            if (uri != null) {
-                Toast.makeText(this, "Importing PDF to library…", Toast.LENGTH_SHORT).show();
-                final String displayName = queryDisplayName(uri);
-                importExecutor.execute(() -> {
-                    LibraryStore.PdfEntry imported =
-                            LibraryStore.importPdfFromUri(getApplicationContext(), uri, displayName);
-                    uiHandler.post(() -> {
-                        if (imported == null) {
-                            Toast.makeText(this, "Could not import PDF", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        refreshLibrary();
-                        openPdfAnnotator(imported.id);
-                    });
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+
+        if (requestCode == REQ_OPEN_PDF) {
+            Toast.makeText(this, "Importing PDF to library…", Toast.LENGTH_SHORT).show();
+            final String displayName = queryDisplayName(uri);
+            importExecutor.execute(() -> {
+                LibraryStore.PdfEntry imported =
+                        LibraryStore.importPdfFromUri(getApplicationContext(), uri, displayName);
+                uiHandler.post(() -> {
+                    if (imported == null) {
+                        Toast.makeText(this, "Could not import PDF", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    refreshLibrary();
+                    openPdfAnnotator(imported.id);
                 });
-            }
+            });
+        } else if (requestCode == REQ_BACKUP_EXPORT) {
+            Toast.makeText(this, "Creating portable backup…", Toast.LENGTH_SHORT).show();
+            importExecutor.execute(() -> {
+                BackupManager.Result res = BackupManager.exportBackupToUri(getApplicationContext(), uri);
+                uiHandler.post(() -> Toast.makeText(this, res.message, Toast.LENGTH_LONG).show());
+            });
+        } else if (requestCode == REQ_BACKUP_RESTORE) {
+            Toast.makeText(this, "Restoring backup…", Toast.LENGTH_SHORT).show();
+            importExecutor.execute(() -> {
+                BackupManager.Result res = BackupManager.restoreBackupFromUri(getApplicationContext(), uri);
+                uiHandler.post(() -> {
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                    if (res.ok) refreshLibrary();
+                });
+            });
         }
     }
 
@@ -344,7 +382,7 @@ public class MainActivity extends Activity {
         );
         outer.addView(content, contentLp);
 
-        content.addView(buildHeader("FloatSketch", "5.0.3", true), matchWrap());
+        content.addView(buildHeader("FloatSketch", "5.1", true), matchWrap());
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Editorial notes, PDF annotations & quiet screen sketching");
@@ -355,12 +393,18 @@ public class MainActivity extends Activity {
         subLp.bottomMargin = dp(18);
         content.addView(subtitle, subLp);
 
+        View quickDrawCard = buildQuickDrawCard();
         View previewCard = buildPreviewCard();
         View permissionsCard = buildPermissionsCard();
         View ctaButton = buildPrimaryCta();
         View appearanceCard = buildAppearanceCard();
         View inputCard = buildInputAndPrivacyCard();
+        aiConfigCard = buildOptionalAiCard();
+        aiConfigCard.setVisibility(prefs.isOfflineMode() ? View.GONE : View.VISIBLE);
+        View toolbarCard = buildToolbarCustomizationCard();
+        View backupCard = buildBackupCard();
         View boardCard = buildDefaultBoardCard();
+        View footer = buildDevStudioFooter();
 
         if (wideScreen) {
             LinearLayout columns = new LinearLayout(this);
@@ -369,14 +413,18 @@ public class MainActivity extends Activity {
 
             LinearLayout leftCol = new LinearLayout(this);
             leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.addView(quickDrawCard, cardLp(14));
             leftCol.addView(previewCard, cardLp(14));
             leftCol.addView(permissionsCard, cardLp(14));
-            leftCol.addView(ctaButton, matchWrap());
+            leftCol.addView(ctaButton, cardLp(14));
+            leftCol.addView(backupCard, matchWrap());
 
             LinearLayout rightCol = new LinearLayout(this);
             rightCol.setOrientation(LinearLayout.VERTICAL);
             rightCol.addView(appearanceCard, cardLp(14));
             rightCol.addView(inputCard, cardLp(14));
+            rightCol.addView(aiConfigCard, cardLp(14));
+            rightCol.addView(toolbarCard, cardLp(14));
             rightCol.addView(boardCard, matchWrap());
 
             LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
@@ -388,14 +436,19 @@ public class MainActivity extends Activity {
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.56f));
             content.addView(columns, matchWrap());
         } else {
+            content.addView(quickDrawCard, cardLp(14));
             content.addView(previewCard, cardLp(14));
             content.addView(appearanceCard, cardLp(14));
             content.addView(inputCard, cardLp(14));
+            content.addView(aiConfigCard, cardLp(14));
+            content.addView(toolbarCard, cardLp(14));
             content.addView(boardCard, cardLp(14));
+            content.addView(backupCard, cardLp(14));
             content.addView(permissionsCard, cardLp(18));
             content.addView(ctaButton, matchWrap());
         }
 
+        content.addView(footer, matchWrap());
         scroll.addView(outer);
         return scroll;
     }
@@ -613,9 +666,121 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private View buildSplashOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(palette.bg);
+        overlay.setClickable(true);
+
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        ImageView quill = new ImageView(this);
+        quill.setImageResource(R.drawable.ic_launcher_foreground);
+        center.addView(quill, new LinearLayout.LayoutParams(dp(96), dp(96)));
+
+        TextView appTitle = new TextView(this);
+        appTitle.setText("FloatSketch");
+        appTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
+        appTitle.setTextColor(palette.textPrimary);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(8);
+        center.addView(appTitle, tlp);
+
+        overlay.addView(center, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        LinearLayout brandFoot = new LinearLayout(this);
+        brandFoot.setOrientation(LinearLayout.HORIZONTAL);
+        brandFoot.setGravity(Gravity.CENTER);
+        ImageView pencil = new ImageView(this);
+        pencil.setImageResource(R.drawable.ic_qs_pencil);
+        pencil.setColorFilter(palette.textSecondary);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        pLp.setMarginEnd(dp(7));
+        brandFoot.addView(pencil, pLp);
+
+        TextView devLabel = new TextView(this);
+        devLabel.setText("BY DEV STUDIO");
+        devLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        devLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        devLabel.setLetterSpacing(0.22f);
+        devLabel.setTextColor(palette.textSecondary);
+        brandFoot.addView(devLabel);
+
+        FrameLayout.LayoutParams bfp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        bfp.bottomMargin = dp(46);
+        overlay.addView(brandFoot, bfp);
+        return overlay;
+    }
+
+    private View buildDevStudioFooter() {
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(0, dp(20), 0, dp(6));
+
+        ImageView pencil = new ImageView(this);
+        pencil.setImageResource(R.drawable.ic_qs_pencil);
+        pencil.setColorFilter(palette.textSecondary);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+        pLp.setMarginEnd(dp(6));
+        foot.addView(pencil, pLp);
+
+        TextView tv = new TextView(this);
+        tv.setText("FloatSketch · by DEV STUDIO");
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setLetterSpacing(0.08f);
+        tv.setTextColor(palette.textSecondary);
+        foot.addView(tv);
+        return foot;
+    }
+
+    private View buildQuickDrawCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Quick Settings"));
+        LinearLayout qdRow = makeSwitchRow(
+                "Quick-Draw (No Persistent Bubble)",
+                "QS Pencil tile opens pad directly & hides cleanly after Copy/Save/Close",
+                prefs.isQuickDrawNoBubble(),
+                (buttonView, checked) -> {
+                    prefs.setQuickDrawNoBubble(checked);
+                    FloatSketchTileService.requestTileRefresh(this);
+                    onPrefsChanged();
+                }
+        );
+        card.addView(qdRow);
+        return card;
+    }
+
     private View buildInputAndPrivacyCard() {
         LinearLayout card = makeCard();
-        card.addView(makeSectionHeader("Input & Offline"));
+        card.addView(makeSectionHeader("Capture, Power & Offline"));
+
+        card.addView(makeSwitchRow(
+                "Live Capture: Ask Once Per Session",
+                "Keep one active projection session to stop repeated screenshot prompts",
+                prefs.isLiveSessionMode(),
+                (buttonView, checked) -> {
+                    prefs.setLiveSessionMode(checked);
+                    if (!checked) ScreenCaptureService.endActiveSession(this);
+                    onPrefsChanged();
+                }
+        ));
+
+        card.addView(makeSwitchRow(
+                "Low-Power Reading Mode",
+                "Pauses animated GIF stickers and lowers idle repaints",
+                prefs.isLowPowerReading(),
+                (buttonView, checked) -> {
+                    prefs.setLowPowerReading(checked);
+                    onPrefsChanged();
+                }
+        ));
 
         LinearLayout palmRow = makeSwitchRow(
                 "Palm Guard",
@@ -630,11 +795,14 @@ public class MainActivity extends Activity {
         card.addView(palmRow);
 
         LinearLayout offlineRow = makeSwitchRow(
-                "Offline Mode",
-                "Prevents downloading the ~20MB en-US handwriting model",
+                "Strict Offline Mode",
+                "Hard-blocks all outbound requests & hides optional AI controls",
                 prefs.isOfflineMode(),
                 (buttonView, checked) -> {
                     prefs.setOfflineMode(checked);
+                    if (aiConfigCard != null) {
+                        aiConfigCard.setVisibility(checked ? View.GONE : View.VISIBLE);
+                    }
                     onPrefsChanged();
                 }
         );
@@ -664,6 +832,181 @@ public class MainActivity extends Activity {
         });
         card.addView(packStatusPill, matchWrap());
         refreshPackStatusUi();
+        return card;
+    }
+
+    private View buildOptionalAiCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Optional BYOK AI"));
+        TextView note = new TextView(this);
+        note.setText("Hidden when Strict Offline Mode is ON. Keys are encrypted with AndroidKeyStore AES-256-GCM.");
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        note.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams nlp = matchWrap();
+        nlp.topMargin = dp(4);
+        nlp.bottomMargin = dp(10);
+        card.addView(note, nlp);
+
+        AiSettingsStore store = new AiSettingsStore(this);
+        TextView statusBtn = new TextView(this);
+        statusBtn.setText(store.hasApiKey()
+                ? "Configured (" + store.getProvider().label + " · " + store.getModel() + ")"
+                : "Configure API Key (Optional)");
+        statusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        statusBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        statusBtn.setTextColor(palette.activePillText);
+        statusBtn.setBackground(makeRipple(palette.activePillBg, dp(999), 0, 0));
+        statusBtn.setGravity(Gravity.CENTER);
+        statusBtn.setPadding(dp(14), dp(11), dp(14), dp(11));
+        statusBtn.setOnClickListener(v -> showByokConfigDialog(statusBtn));
+        card.addView(statusBtn, matchWrap());
+        return card;
+    }
+
+    private void showByokConfigDialog(TextView statusBtn) {
+        AiSettingsStore store = new AiSettingsStore(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(12), dp(18), dp(6));
+
+        final AiSettingsStore.Provider[] selected = new AiSettingsStore.Provider[] { store.getProvider() };
+        LinearLayout provRow = new LinearLayout(this);
+        provRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView primaryChip = makeSegmentPill("Google AI");
+        TextView openAiChip = makeSegmentPill("OpenAI-Compat");
+        EditText endpointInput = new EditText(this);
+        endpointInput.setHint("Endpoint URL");
+        endpointInput.setText(store.getEndpoint());
+        endpointInput.setVisibility(selected[0] == AiSettingsStore.Provider.OPENAI_COMPAT ? View.VISIBLE : View.GONE);
+        EditText modelInput = new EditText(this);
+        modelInput.setHint("Model (default: " + AiSettingsStore.DEFAULT_PRIMARY_MODEL + ")");
+        modelInput.setText(store.getModel());
+        EditText keyInput = new EditText(this);
+        keyInput.setHint("Paste API key (encrypted locally)");
+        keyInput.setText(store.getDecryptedApiKey());
+
+        styleSegmentPill(primaryChip, selected[0] == AiSettingsStore.Provider.BYOK_PRIMARY);
+        styleSegmentPill(openAiChip, selected[0] == AiSettingsStore.Provider.OPENAI_COMPAT);
+        primaryChip.setOnClickListener(v -> {
+            selected[0] = AiSettingsStore.Provider.BYOK_PRIMARY;
+            styleSegmentPill(primaryChip, true);
+            styleSegmentPill(openAiChip, false);
+            endpointInput.setVisibility(View.GONE);
+            if (modelInput.getText().toString().trim().isEmpty()) {
+                modelInput.setText(AiSettingsStore.DEFAULT_PRIMARY_MODEL);
+            }
+        });
+        openAiChip.setOnClickListener(v -> {
+            selected[0] = AiSettingsStore.Provider.OPENAI_COMPAT;
+            styleSegmentPill(primaryChip, false);
+            styleSegmentPill(openAiChip, true);
+            endpointInput.setVisibility(View.VISIBLE);
+        });
+        provRow.addView(primaryChip, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        provRow.addView(openAiChip, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        form.addView(provRow);
+        form.addView(endpointInput, matchWrap());
+        form.addView(modelInput, matchWrap());
+        form.addView(keyInput, matchWrap());
+
+        new AlertDialog.Builder(this)
+                .setTitle("Optional BYOK AI Key")
+                .setView(form)
+                .setPositiveButton("Save Encrypted", (d, w) -> {
+                    store.setProvider(selected[0]);
+                    store.setEndpoint(endpointInput.getText().toString());
+                    store.setModel(modelInput.getText().toString());
+                    store.setApiKey(keyInput.getText().toString());
+                    statusBtn.setText(store.hasApiKey()
+                            ? "Configured (" + store.getProvider().label + " · " + store.getModel() + ")"
+                            : "Configure API Key (Optional)");
+                    Toast.makeText(this, store.hasApiKey() ? "Encrypted with AndroidKeyStore" : "Key cleared",
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Clear Key", (d, w) -> {
+                    store.clearApiKey();
+                    statusBtn.setText("Configure API Key (Optional)");
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private View buildToolbarCustomizationCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Customize Toolbar"));
+        card.addView(makeSwitchRow("Show Lasso Select", "Freehand select, resize & sticker cutout",
+                prefs.isShowLassoTool(), (b, c) -> { prefs.setShowLassoTool(c); onPrefsChanged(); }));
+        card.addView(makeSwitchRow("Show Stickers & GIFs", "WhatsApp-style sticker drawer in Notes/PDF",
+                prefs.isShowStickerTool(), (b, c) -> { prefs.setShowStickerTool(c); onPrefsChanged(); }));
+        card.addView(makeSwitchRow("Show Write-to-Text (A✎)", "Active handwriting conversion tool",
+                prefs.isShowWriteTextTool(), (b, c) -> { prefs.setShowWriteTextTool(c); onPrefsChanged(); }));
+        card.addView(makeSwitchRow("Show Shapes", "Arrow, Line, Circle & Box popover",
+                prefs.isShowShapesTool(), (b, c) -> { prefs.setShowShapesTool(c); onPrefsChanged(); }));
+        card.addView(makeSwitchRow("Show PDF Margins", "Expand note margins on textbook pages",
+                prefs.isShowMarginTool(), (b, c) -> { prefs.setShowMarginTool(c); onPrefsChanged(); }));
+        return card;
+    }
+
+    private View buildBackupCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Local Backup & Portability"));
+        TextView hint = new TextView(this);
+        hint.setText("Exports all notebooks (JSON + open .md Markdown), PDFs, annotations & stickers into one .zip archive.");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hint.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams hlp = matchWrap();
+        hlp.topMargin = dp(4);
+        hlp.bottomMargin = dp(12);
+        card.addView(hint, hlp);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView exportBtn = new TextView(this);
+        exportBtn.setText("Export Backup (.zip)");
+        exportBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        exportBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        exportBtn.setGravity(Gravity.CENTER);
+        exportBtn.setTextColor(palette.activePillText);
+        exportBtn.setBackground(makeRipple(palette.activePillBg, dp(999), 0, 0));
+        exportBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
+        exportBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            intent.putExtra(Intent.EXTRA_TITLE, "FloatSketch_Backup_"
+                    + new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date()) + ".zip");
+            try {
+                startActivityForResult(intent, REQ_BACKUP_EXPORT);
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "No document picker available", Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        elp.setMarginEnd(dp(8));
+        row.addView(exportBtn, elp);
+
+        TextView restoreBtn = new TextView(this);
+        restoreBtn.setText("Restore (.zip)");
+        restoreBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        restoreBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        restoreBtn.setGravity(Gravity.CENTER);
+        restoreBtn.setTextColor(palette.textPrimary);
+        restoreBtn.setBackground(makeRipple(palette.elevated, dp(999), palette.border, dp(1)));
+        restoreBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
+        restoreBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            try {
+                startActivityForResult(intent, REQ_BACKUP_RESTORE);
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "No document picker available", Toast.LENGTH_SHORT).show();
+            }
+        });
+        row.addView(restoreBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row, matchWrap());
         return card;
     }
 
@@ -903,6 +1246,7 @@ public class MainActivity extends Activity {
         recentPdfsContainer = new LinearLayout(this);
         recentPdfsContainer.setOrientation(LinearLayout.VERTICAL);
         content.addView(recentPdfsContainer, matchWrap());
+        content.addView(buildDevStudioFooter(), matchWrap());
 
         scroll.addView(outer);
         return scroll;

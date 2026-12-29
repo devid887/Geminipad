@@ -12,8 +12,11 @@ import android.service.quicksettings.TileService;
 import androidx.core.content.ContextCompat;
 
 /**
- * Android Quick Settings tile allowing one-tap toggle of FloatSketch directly
- * from the Quick Settings shade. Opens MainActivity when overlay permission is missing.
+ * Android Quick Settings tile (by DEV STUDIO) with zero-bubble Quick-Draw support:
+ * - When Quick-Draw Mode ("No Persistent Bubble") is ON, tapping the tile collapses
+ *   the shade and opens the floating drawing pad directly over the current app.
+ * - When OFF, tapping toggles the classic persistent floating bubble ON/OFF.
+ * - Android 14–16 compliant startActivityAndCollapse(PendingIntent).
  */
 public class FloatSketchTileService extends TileService {
 
@@ -38,28 +41,43 @@ public class FloatSketchTileService extends TileService {
     public void onClick() {
         super.onClick();
 
-        if (OverlayService.isRunning()) {
-            stopService(new Intent(this, OverlayService.class));
-            updateTile(false);
-            return;
-        }
-
         if (!Settings.canDrawOverlays(this)) {
             openMainActivityAndCollapse();
             return;
         }
 
+        BubblePrefs prefs = new BubblePrefs(this);
+        boolean quickDrawMode = prefs.isQuickDrawNoBubble();
+
+        if (OverlayService.isRunning()) {
+            if (quickDrawMode) {
+                Intent openIntent = new Intent(this, OverlayService.class);
+                openIntent.setAction(OverlayService.ACTION_QUICK_DRAW);
+                ContextCompat.startForegroundService(this, openIntent);
+                updateTile(true, "Drawing");
+            } else {
+                stopService(new Intent(this, OverlayService.class));
+                updateTile(false, "Tap to sketch");
+            }
+            return;
+        }
+
         Intent startIntent = new Intent(this, OverlayService.class);
-        startIntent.setAction(OverlayService.ACTION_START);
+        startIntent.setAction(quickDrawMode ? OverlayService.ACTION_QUICK_DRAW : OverlayService.ACTION_START);
         ContextCompat.startForegroundService(this, startIntent);
-        updateTile(true);
+        updateTile(true, quickDrawMode ? "Quick Draw" : "Active");
     }
 
     private void syncTileState() {
-        updateTile(OverlayService.isRunning());
+        BubblePrefs prefs = new BubblePrefs(this);
+        boolean active = OverlayService.isRunning();
+        String sub = active
+                ? (prefs.isQuickDrawNoBubble() ? "Quick Draw" : "Active")
+                : (prefs.isQuickDrawNoBubble() ? "Instant pad" : "Tap to sketch");
+        updateTile(active, sub);
     }
 
-    private void updateTile(boolean active) {
+    private void updateTile(boolean active, String subtitle) {
         Tile tile = getQsTile();
         if (tile == null) {
             return;
@@ -67,7 +85,7 @@ public class FloatSketchTileService extends TileService {
         tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         tile.setLabel("FloatSketch");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.setSubtitle(active ? "Active" : "Tap to sketch");
+            tile.setSubtitle(subtitle);
         }
         tile.updateTile();
     }

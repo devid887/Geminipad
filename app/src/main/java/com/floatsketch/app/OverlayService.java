@@ -23,6 +23,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -81,6 +82,7 @@ public class OverlayService extends Service {
 
     public static final String ACTION_START = "com.floatsketch.app.action.START";
     public static final String ACTION_DRAW = "com.floatsketch.app.action.DRAW";
+    public static final String ACTION_QUICK_DRAW = "com.floatsketch.app.action.QUICK_DRAW";
     public static final String ACTION_STOP = "com.floatsketch.app.action.STOP";
 
     private static final String CHANNEL_ID = "floatsketch_overlay_channel";
@@ -100,13 +102,18 @@ public class OverlayService extends Service {
     private BubblePrefs.AppTheme appliedTheme;
     private ThemePalette palette;
     private WindowManager windowManager;
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayListener;
     private int touchSlop;
+    private boolean quickDrawSession = false;
 
-    // Floating bubble
+    // Floating bubble (normalized relX/relY prevent disappearance on 90°/180° rotations)
     private BubbleView bubbleView;
     private WindowManager.LayoutParams bubbleParams;
     private boolean bubbleAdded = false;
     private boolean bubbleOnRight = true;
+    private float bubbleRelX = 1.0f;
+    private float bubbleRelY = 0.46f;
     private ValueAnimator snapAnimator;
 
     // Drag-to-dismiss target pill
@@ -227,6 +234,7 @@ public class OverlayService extends Service {
         appliedTheme = prefs.getAppTheme();
         palette = ThemePalette.forTheme(appliedTheme);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
 
         ContextCompat.registerReceiver(
@@ -235,6 +243,18 @@ public class OverlayService extends Service {
                 new IntentFilter(BubblePrefs.ACTION_PREFS_CHANGED),
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
+
+        if (displayManager != null) {
+            displayListener = new DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int displayId) {}
+                @Override public void onDisplayRemoved(int displayId) {}
+                @Override
+                public void onDisplayChanged(int displayId) {
+                    handler.post(() -> repositionForDisplayChange(getResources().getConfiguration()));
+                }
+            };
+            displayManager.registerDisplayListener(displayListener, handler);
+        }
 
         createNotificationChannel();
         startForegroundCompat(buildNotification());
@@ -256,11 +276,19 @@ public class OverlayService extends Service {
             return START_NOT_STICKY;
         }
 
-        if (ACTION_DRAW.equals(action)) {
+        if (ACTION_QUICK_DRAW.equals(action)) {
+            quickDrawSession = true;
             openOverlay();
             return START_STICKY;
         }
 
+        if (ACTION_DRAW.equals(action)) {
+            quickDrawSession = false;
+            openOverlay();
+            return START_STICKY;
+        }
+
+        quickDrawSession = false;
         if (!overlayAdded) {
             ensureBubbleAdded();
         }
@@ -270,26 +298,53 @@ public class OverlayService extends Service {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        repositionForDisplayChange(newConfig);
+    }
+
+    private void repositionForDisplayChange(Configuration config) {
+        Rect screen = getScreenBounds();
+        int screenW = Math.max(1, screen.width());
+        int screenH = Math.max(1, screen.height());
 
         if (bubbleAdded && bubbleView != null && bubbleParams != null) {
-            Rect screen = getScreenBounds();
-            bubbleParams.x = computeDockX(screen.width(), bubbleParams.width, bubbleOnRight);
-            bubbleParams.y = clamp(bubbleParams.y, dp(36),
-                    Math.max(dp(36), screen.height() - bubbleParams.height - dp(48)));
+            int bw = bubbleParams.width;
+            int bh = bubbleParams.height;
+            int safeL = safeInsets.left;
+            int safeR = safeInsets.right;
+            int safeT = Math.max(dp(24), safeInsets.top);
+            int safeB = Math.max(dp(16), safeInsets.bottom);
+            int maxX = Math.max(safeL, screenW - bw - safeR);
+            int maxY = Math.max(safeT, screenH - bh - safeB);
+
+            int edgeMargin = (prefs.getStyle() == BubblePrefs.Style.EDGE_TAB) ? 0 : dp(8);
+            int dockedX = bubbleOnRight ? Math.max(safeL + edgeMargin, screenW - bw - safeR - edgeMargin) : safeL + edgeMargin;
+            bubbleParams.x = clamp(Math.round(bubbleRelX * Math.max(1, screenW - bw)), safeL, maxX);
+            if (bubbleRelX <= 0.02f || bubbleRelX >= 0.98f) {
+                bubbleParams.x = dockedX;
+            }
+            bubbleParams.y = clamp(Math.round(bubbleRelY * Math.max(1, screenH - bh)), safeT, maxY);
             try {
                 windowManager.updateViewLayout(bubbleView, bubbleParams);
-            } catch (IllegalArgumentException ignored) {
+            } catch (RuntimeException ignored) {
             }
         }
 
-        if (overlayAdded && dockContainer != null) {
-            boolean shouldBeVertical = shouldUseVerticalDock(newConfig);
-            if (shouldBeVertical != verticalDock) {
-                verticalDock = shouldBeVertical;
-                rebuildDockPillOrientation();
+        if (overlayAdded && overlayRoot != null && overlayParams != null) {
+            overlayParams.width = WindowManager.LayoutParams.MATCH_PARENT;
+            overlayParams.height = WindowManager.LayoutParams.MATCH_PARENT;
+            try {
+                windowManager.updateViewLayout(overlayRoot, overlayParams);
+            } catch (RuntimeException ignored) {
             }
-            applyDockPlacement();
-            updateWristRestVisibilityAndSize();
+            if (dockContainer != null) {
+                boolean shouldBeVertical = shouldUseVerticalDock(config);
+                if (shouldBeVertical != verticalDock) {
+                    verticalDock = shouldBeVertical;
+                    rebuildDockPillOrientation();
+                }
+                applyDockPlacement();
+                updateWristRestVisibilityAndSize();
+            }
         }
     }
 
@@ -300,6 +355,13 @@ public class OverlayService extends Service {
         if (snapAnimator != null) {
             snapAnimator.cancel();
             snapAnimator = null;
+        }
+        if (displayManager != null && displayListener != null) {
+            try {
+                displayManager.unregisterDisplayListener(displayListener);
+            } catch (RuntimeException ignored) {
+            }
+            displayListener = null;
         }
         try {
             unregisterReceiver(prefsReceiver);
@@ -313,6 +375,7 @@ public class OverlayService extends Service {
         overlayAdded = false;
         removeViewSafely(bubbleView, bubbleAdded);
         bubbleAdded = false;
+        ScreenCaptureService.endActiveSession(this);
         ScreenCaptureService.purgeAllCachedSketches(this);
         FloatSketchTileService.requestTileRefresh(this);
         super.onDestroy();
@@ -367,13 +430,13 @@ public class OverlayService extends Service {
         );
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_notification)
+                .setSmallIcon(R.drawable.ic_qs_pencil)
                 .setContentTitle("FloatSketch Active")
                 .setContentText("Tap bubble to sketch")
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setContentIntent(openPending)
-                .addAction(R.drawable.ic_notification, "Draw", drawPending)
+                .addAction(R.drawable.ic_qs_pencil, "Draw", drawPending)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPending)
                 .build();
     }
@@ -406,6 +469,8 @@ public class OverlayService extends Service {
         int bw = bubbleView.getBubbleWidthPx();
         int bh = bubbleView.getBubbleHeightPx();
         Rect screen = getScreenBounds();
+        int screenW = Math.max(1, screen.width());
+        int screenH = Math.max(1, screen.height());
 
         if (bubbleParams == null) {
             bubbleParams = new WindowManager.LayoutParams(
@@ -417,15 +482,16 @@ public class OverlayService extends Service {
                     PixelFormat.TRANSLUCENT
             );
             bubbleParams.gravity = Gravity.TOP | Gravity.START;
-            bubbleParams.x = computeDockX(screen.width(), bw, true);
-            bubbleParams.y = Math.max(dp(120), (screen.height() - bh) / 2);
+            bubbleRelX = 1.0f;
+            bubbleRelY = 0.46f;
         } else {
             bubbleParams.width = bw;
             bubbleParams.height = bh;
-            bubbleParams.x = computeDockX(screen.width(), bw, bubbleOnRight);
-            bubbleParams.y = clamp(bubbleParams.y, dp(36),
-                    Math.max(dp(36), screen.height() - bh - dp(48)));
         }
+        bubbleParams.x = computeDockX(screenW, bw, bubbleOnRight);
+        bubbleParams.y = clamp(Math.round(bubbleRelY * Math.max(1, screenH - bh)),
+                Math.max(dp(36), safeInsets.top),
+                Math.max(dp(36), screenH - bh - Math.max(dp(48), safeInsets.bottom)));
 
         if (!overlayAdded) {
             try {
@@ -606,9 +672,11 @@ public class OverlayService extends Service {
                                     Math.max(0, screen.width() - bw));
                             bubbleParams.y = clamp(Math.round(initialY + dy), dp(24),
                                     Math.max(dp(24), screen.height() - bh - dp(16)));
+                            bubbleRelX = (float) bubbleParams.x / Math.max(1, screen.width() - bw);
+                            bubbleRelY = (float) bubbleParams.y / Math.max(1, screen.height() - bh);
                             try {
                                 windowManager.updateViewLayout(bubbleView, bubbleParams);
-                            } catch (IllegalArgumentException ignored) {
+                            } catch (RuntimeException ignored) {
                             }
                             updateDismissHoverState();
                         }
@@ -756,6 +824,8 @@ public class OverlayService extends Service {
         int startX = bubbleParams.x;
         boolean rightSide = startX > (screen.width() - bw) / 2;
         bubbleOnRight = rightSide;
+        bubbleRelX = rightSide ? 1.0f : 0.0f;
+        bubbleRelY = (float) bubbleParams.y / Math.max(1, screen.height() - bubbleParams.height);
         bubbleView.setDockedRight(rightSide);
 
         int targetX = computeDockX(screen.width(), bw, rightSide);
@@ -769,7 +839,7 @@ public class OverlayService extends Service {
             bubbleParams.x = (int) animation.getAnimatedValue();
             try {
                 windowManager.updateViewLayout(bubbleView, bubbleParams);
-            } catch (IllegalArgumentException ignored) {
+            } catch (RuntimeException ignored) {
             }
         });
         snapAnimator.start();
@@ -867,7 +937,11 @@ public class OverlayService extends Service {
             overlayAdded = false;
         }
         if (restoreBubble) {
-            ensureBubbleAdded();
+            if (quickDrawSession || prefs.isQuickDrawNoBubble()) {
+                stopSelf();
+            } else {
+                ensureBubbleAdded();
+            }
         } else {
             removeViewSafely(bubbleView, bubbleAdded);
             bubbleAdded = false;
@@ -2139,13 +2213,20 @@ public class OverlayService extends Service {
                 || selected == SketchView.Tool.BOX);
 
         if (penBtn != null) penBtn.setActive(selected == SketchView.Tool.PEN);
-        if (writeTextBtn != null) writeTextBtn.setActive(selected == SketchView.Tool.INK_TO_TEXT);
+        if (writeTextBtn != null) {
+            writeTextBtn.setVisibility(prefs.isShowWriteTextTool() ? View.VISIBLE : View.GONE);
+            writeTextBtn.setActive(selected == SketchView.Tool.INK_TO_TEXT);
+        }
         if (highlighterBtn != null) highlighterBtn.setActive(selected == SketchView.Tool.HIGHLIGHTER);
-        if (lassoBtn != null) lassoBtn.setActive(selected == SketchView.Tool.LASSO);
+        if (lassoBtn != null) {
+            lassoBtn.setVisibility(prefs.isShowLassoTool() ? View.VISIBLE : View.GONE);
+            lassoBtn.setActive(selected == SketchView.Tool.LASSO);
+        }
         if (textBtn != null) textBtn.setActive(selected == SketchView.Tool.TEXT);
         if (handBtn != null) handBtn.setActive(selected == SketchView.Tool.HAND);
         if (eraserBtn != null) eraserBtn.setActive(selected == SketchView.Tool.ERASER);
         if (shapesBtn != null) {
+            shapesBtn.setVisibility(prefs.isShowShapesTool() ? View.VISIBLE : View.GONE);
             shapesBtn.setGlyph(glyphForTool(lastShapeTool));
             shapesBtn.setActive(isShape);
         }
@@ -2716,13 +2797,31 @@ public class OverlayService extends Service {
                 return;
             }
 
+            final Runnable afterCapture = () -> {
+                if (quickDrawSession || prefs.isQuickDrawNoBubble()) {
+                    stopSelf();
+                } else {
+                    ensureBubbleAdded();
+                }
+            };
+
+            // Reuse active Live Session Mode VirtualDisplay/ImageReader when available (zero prompt!)
+            if (prefs.isLiveSessionMode() && ScreenCaptureService.hasActiveSession()) {
+                hideOverlay(false);
+                boolean ok = ScreenCaptureService.captureFromActiveSession(
+                        inkBitmap, loc[0], loc[1], statusBarHeightPx, action, afterCapture::run);
+                if (ok) {
+                    return;
+                }
+            }
+
             ScreenCaptureService.prepareSession(
                     inkBitmap,
                     loc[0],
                     loc[1],
                     statusBarHeightPx,
                     action,
-                    this::ensureBubbleAdded
+                    afterCapture::run
             );
 
             hideOverlay(false);
@@ -2851,7 +2950,7 @@ public class OverlayService extends Service {
 
     private Rect getScreenBounds() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return windowManager.getCurrentWindowMetrics().getBounds();
+            return windowManager.getMaximumWindowMetrics().getBounds();
         }
         DisplayMetrics dm = getResources().getDisplayMetrics();
         return new Rect(0, 0, dm.widthPixels, dm.heightPixels);

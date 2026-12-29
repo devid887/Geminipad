@@ -12,6 +12,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -28,8 +29,10 @@ import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -64,22 +67,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FloatSketch v5.0.3 Permanent PDF Reader & Annotator:
- * - Reads locally imported PDFs from LibraryStore (filesDir/pdfs/<uuid>.pdf)
- * - Auto-saves all annotations (strokes, highlights, movable text blocks, stickers/GIFs) to <uuid>_annotations.json
- * - Restores lastPageIndex, bookmarks, and inserted blank scratchpad note pages
- * - Visual Page Sorter Grid with Bookmarks Only filter & Insert Blank Note Page
- * - Sepia / Warm Tint reading comfort glaze, Read vs. Annotate mode toggle
- * - Active Ink-to-Text (A✎) mode placing text in-place at exact ink bounds
- * - Full Eraser Popover (Area/Stroke, 8-90dp slider, S/M/L presets, Clear Page)
- * - Lasso Select/Move/Resize/Recolor/To-Text/Save-as-Sticker/Delete & WhatsApp-style Sticker/GIF drawer
- * - Fixed Export Annotated PDF (to Documents/FloatSketch/<title>_annotated.pdf) + Share PDF
+ * FloatSketch v5.1 Permanent PDF Reader & Annotator (by DEV STUDIO):
+ * - 500+ page optimized single-thread PdfRenderer executor + LruCache (<= 48MB) warming current +/- 1
+ * - 3-mode reading appearance: Original, Warm Parchment, Smart Dark (luminance-inverting, hue-preserving)
+ * - One-tap Margin Expansion (Left/Right/Top/Bottom: 0%, +25%, +50%, Plain/Ruled) persisted & exported
+ * - Non-destructive Quick Page Crop overlay with drag handles & one-tap Reset
+ * - Customizable Toolbar, Low-Power Reading Mode, and optional BYOK AI (hidden when Offline Mode is ON)
  */
 public class PdfAnnotatorActivity extends Activity {
 
     public static final String EXTRA_PDF_ID = "extra_pdf_id";
     private static final int REQ_PICK_STICKER = 3022;
-    private static final int WARM_TINT_COLOR = 0x28FBECDC;
 
     private static final class VirtualPage {
         final boolean isNote;
@@ -103,8 +101,24 @@ public class PdfAnnotatorActivity extends Activity {
         }
     }
 
+    private static final class CachedPage {
+        final Bitmap bitmap;
+        final int pageW;
+        final int pageH;
+        final boolean isSmartDark;
+
+        CachedPage(Bitmap bitmap, int pageW, int pageH, boolean isSmartDark) {
+            this.bitmap = bitmap;
+            this.pageW = pageW;
+            this.pageH = pageH;
+            this.isSmartDark = isSmartDark;
+        }
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService renderExecutor = Executors.newSingleThreadExecutor();
+    private final Object rendererLock = new Object();
     private final Runnable autoSaveRunnable = this::saveAllAsync;
 
     private BubblePrefs prefs;
@@ -116,10 +130,11 @@ public class PdfAnnotatorActivity extends Activity {
 
     private ParcelFileDescriptor pfd;
     private PdfRenderer pdfRenderer;
-    private Bitmap currentRenderedPage;
+    private LruCache<Integer, CachedPage> pageCache;
+    private CachedPage activeCachedPage;
     private int currentVirtualIndex = 0;
     private boolean readMode = false;
-    private boolean warmTintEnabled = false;
+    private SmartDarkFilter.Mode readingMode = SmartDarkFilter.Mode.ORIGINAL;
     private boolean gridBookmarksOnly = false;
 
     // Views
@@ -129,11 +144,16 @@ public class PdfAnnotatorActivity extends Activity {
     private TextView pageIndicator;
     private TextView bookmarkBtn;
     private TextView tintBtn;
+    private TextView marginsBtn;
+    private TextView cropBtn;
     private TextView readModePill;
     private TextView convertNowPill;
     private ColorStudioView colorStudio;
     private boolean colorStudioRecolorsSelection = false;
     private LinearLayout inkToTextMenu;
+    private LinearLayout marginsMenu;
+    private FrameLayout cropOverlay;
+    private CropOverlayView cropOverlayView;
     private LinearLayout eraserMenu;
     private SeekBar eraserSizeSeek;
     private TextView eraserSizeLabel;
@@ -189,6 +209,26 @@ public class PdfAnnotatorActivity extends Activity {
             return;
         }
 
+        readingMode = SmartDarkFilter.Mode.fromName(pdfEntry.readingMode);
+        long maxBytes = Math.min(Runtime.getRuntime().maxMemory() / 8L, 48L * 1024L * 1024L);
+        int cacheKb = (int) Math.max(4096L, maxBytes / 1024L);
+        pageCache = new LruCache<Integer, CachedPage>(cacheKb) {
+            @Override
+            protected int sizeOf(Integer key, CachedPage value) {
+                if (value == null || value.bitmap == null) return 1;
+                return Math.max(1, value.bitmap.getByteCount() / 1024);
+            }
+
+            @Override
+            protected void entryRemoved(boolean evicted, Integer key, CachedPage oldValue, CachedPage newValue) {
+                // Keep active bitmap alive while displayed; defer recycle if still active
+                if (evicted && oldValue != null && oldValue != activeCachedPage
+                        && oldValue.bitmap != null && !oldValue.bitmap.isRecycled()) {
+                    oldValue.bitmap.recycle();
+                }
+            }
+        };
+
         allAnnotations = LibraryStore.loadPdfAnnotations(this, pdfEntry.id);
 
         View root = buildUi();
@@ -232,6 +272,7 @@ public class PdfAnnotatorActivity extends Activity {
             sketchView.pauseAnimations();
         }
         handler.removeCallbacksAndMessages(null);
+        renderExecutor.shutdownNow();
         closePdfResources();
         ioExecutor.shutdown();
         super.onDestroy();
@@ -302,6 +343,10 @@ public class PdfAnnotatorActivity extends Activity {
             sketchView.clearSelection();
             return;
         }
+        if (cropOverlay != null && cropOverlay.getVisibility() == View.VISIBLE) {
+            cropOverlay.setVisibility(View.GONE);
+            return;
+        }
         saveAllSync();
         super.onBackPressed();
     }
@@ -320,7 +365,7 @@ public class PdfAnnotatorActivity extends Activity {
             return insets;
         });
 
-        // Header Row 1: Back, Title, Saved ✓
+        // Header Row 1: Back, Title, optional ✦ AI, Saved ✓
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -342,6 +387,20 @@ public class PdfAnnotatorActivity extends Activity {
         titleView.setSingleLine(true);
         top.addView(titleView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        if (AiSettingsStore.isAiAvailable(this)) {
+            TextView aiPill = makePill("✦ AI", true);
+            aiPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            aiPill.setPadding(dp(9), dp(3), dp(9), dp(3));
+            aiPill.setOnClickListener(v -> {
+                Bitmap sendBmp = activeCachedPage != null ? activeCachedPage.bitmap : null;
+                AiSheetHelper.show(this, palette, lastOcrText, sendBmp, text -> {
+                    sketchView.addTextLabel(text, dp(24), dp(48));
+                    scheduleAutoSave();
+                });
+            });
+            top.addView(aiPill, gap(6));
+        }
+
         savedPill = new TextView(this);
         savedPill.setText("Saved ✓");
         savedPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
@@ -352,26 +411,32 @@ public class PdfAnnotatorActivity extends Activity {
         top.addView(savedPill);
         column.addView(top);
 
-        // Header Row 2: Bookmark, Sepia Tint, Page Bar (< Page X of Y >), Insert Note Page
+        // Header Row 2 (scrollable so small phones stay clean): Bookmark, Reading Mode, Margins, Crop, Page Bar, Insert Note
+        HorizontalScrollView pageRowScroll = new HorizontalScrollView(this);
+        pageRowScroll.setBackgroundColor(palette.card);
+        pageRowScroll.setHorizontalScrollBarEnabled(false);
+
         LinearLayout pageRow = new LinearLayout(this);
         pageRow.setOrientation(LinearLayout.HORIZONTAL);
         pageRow.setGravity(Gravity.CENTER_VERTICAL);
-        pageRow.setBackgroundColor(palette.card);
         pageRow.setPadding(dp(10), dp(4), dp(10), dp(8));
 
         bookmarkBtn = makePill("☆", false);
         bookmarkBtn.setOnClickListener(v -> toggleBookmark());
         pageRow.addView(bookmarkBtn, gap(6));
 
-        tintBtn = makePill("Warm", false);
-        tintBtn.setOnClickListener(v -> {
-            warmTintEnabled = !warmTintEnabled;
-            sketchView.setPdfTintColor(warmTintEnabled ? WARM_TINT_COLOR : 0);
-            refreshPageChrome();
-        });
+        tintBtn = makePill(readingMode.label, false);
+        tintBtn.setOnClickListener(v -> cycleReadingMode());
         pageRow.addView(tintBtn, gap(6));
 
-        pageRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        marginsBtn = makePill("Margins", false);
+        marginsBtn.setVisibility(prefs.isShowMarginTool() ? View.VISIBLE : View.GONE);
+        marginsBtn.setOnClickListener(v -> togglePopover(marginsMenu));
+        pageRow.addView(marginsBtn, gap(6));
+
+        cropBtn = makePill("Crop", false);
+        cropBtn.setOnClickListener(v -> openCropOverlay());
+        pageRow.addView(cropBtn, gap(8));
 
         LinearLayout pagePill = new LinearLayout(this);
         pagePill.setOrientation(LinearLayout.HORIZONTAL);
@@ -401,17 +466,24 @@ public class PdfAnnotatorActivity extends Activity {
         insertNoteBtn.setBackground(makeRounded(palette.elevated, dp(999), palette.border, dp(1)));
         insertNoteBtn.setOnClickListener(v -> insertBlankNoteAfterCurrent());
         pageRow.addView(insertNoteBtn);
-        column.addView(pageRow);
+        pageRowScroll.addView(pageRow);
+        column.addView(pageRowScroll);
 
         // Stage
         FrameLayout stage = new FrameLayout(this);
         sketchView = new SketchView(this);
         sketchView.setPdfPageMode(true);
+        sketchView.setPdfReadingMode(readingMode);
+        sketchView.setPdfMargins(pdfEntry.marginLeftPct, pdfEntry.marginTopPct,
+                pdfEntry.marginRightPct, pdfEntry.marginBottomPct, pdfEntry.marginRuled);
+        sketchView.setPdfCropRect(pdfEntry.cropLeft, pdfEntry.cropTop,
+                pdfEntry.cropRight, pdfEntry.cropBottom);
+        sketchView.setLowPowerMode(prefs.isLowPowerReading());
         sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
         sketchView.setHighlighterEngine(SketchView.HighlighterEngine.CHISEL);
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
-        sketchView.setInkColor(ThemePalette.ESPRESSO);
+        sketchView.setInkColor(readingMode == SmartDarkFilter.Mode.SMART_DARK ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
             if (undoBtn != null) { undoBtn.setEnabled(canUndo); undoBtn.setAlpha(canUndo ? 1f : 0.35f); }
@@ -478,6 +550,10 @@ public class PdfAnnotatorActivity extends Activity {
         inkToTextMenu = buildInkToTextMenu();
         inkToTextMenu.setVisibility(View.GONE);
         stage.addView(inkToTextMenu, bottomPopoverLp());
+
+        marginsMenu = buildMarginsMenu();
+        marginsMenu.setVisibility(View.GONE);
+        stage.addView(marginsMenu, bottomPopoverLp());
 
         eraserMenu = buildEraserMenu();
         eraserMenu.setVisibility(View.GONE);
@@ -633,6 +709,11 @@ public class PdfAnnotatorActivity extends Activity {
         pageGridOverlay = buildPageGridOverlay();
         pageGridOverlay.setVisibility(View.GONE);
         root.addView(pageGridOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        cropOverlay = buildCropOverlay();
+        cropOverlay.setVisibility(View.GONE);
+        root.addView(cropOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         return root;
@@ -1069,6 +1150,23 @@ public class PdfAnnotatorActivity extends Activity {
         scheduleAutoSave();
     }
 
+    private void cycleReadingMode() {
+        readingMode = readingMode.next();
+        pdfEntry.readingMode = readingMode.name();
+        sketchView.setPdfReadingMode(readingMode);
+        if (readingMode == SmartDarkFilter.Mode.SMART_DARK
+                && sketchView.getCurrentInkColor() == ThemePalette.ESPRESSO) {
+            sketchView.setInkColor(ThemePalette.CREAM);
+        } else if (readingMode != SmartDarkFilter.Mode.SMART_DARK
+                && sketchView.getCurrentInkColor() == ThemePalette.CREAM) {
+            sketchView.setInkColor(ThemePalette.ESPRESSO);
+        }
+        if (pageCache != null) pageCache.evictAll();
+        renderVirtualPage(currentVirtualIndex);
+        refreshToolbarState();
+        scheduleAutoSave();
+    }
+
     private void renderVirtualPage(int virtualIndex) {
         if (virtualIndex < 0 || virtualIndex >= virtualPages.size()) return;
         currentVirtualIndex = virtualIndex;
@@ -1076,42 +1174,101 @@ public class PdfAnnotatorActivity extends Activity {
         VirtualPage vp = virtualPages.get(virtualIndex);
 
         if (vp.isNote) {
-            if (currentRenderedPage != null && !currentRenderedPage.isRecycled()) {
-                sketchView.setUnderlayBitmap(null, 0f, 0f);
-                currentRenderedPage.recycle();
-                currentRenderedPage = null;
-            }
+            activeCachedPage = null;
+            sketchView.setUnderlayBitmap(null, 0f, 0f);
             sketchView.setPdfPageMode(false);
             sketchView.setBoardMode(BubblePrefs.BoardMode.fromName(vp.notePage.boardMode));
             sketchView.setBoardPattern(BubblePrefs.BoardPattern.fromName(vp.notePage.boardPattern));
             sketchView.loadFromJson(allAnnotations.optJSONObject(vp.getAnnotationKey()));
-        } else {
-            sketchView.setPdfPageMode(true);
-            sketchView.setPdfTintColor(warmTintEnabled ? WARM_TINT_COLOR : 0);
-            PdfRenderer.Page page = pdfRenderer.openPage(vp.pdfPageIndex);
+            refreshPageChrome();
+            return;
+        }
+
+        sketchView.setPdfPageMode(true);
+        sketchView.setPdfReadingMode(readingMode);
+        sketchView.setPdfMargins(pdfEntry.marginLeftPct, pdfEntry.marginTopPct,
+                pdfEntry.marginRightPct, pdfEntry.marginBottomPct, pdfEntry.marginRuled);
+        sketchView.setPdfCropRect(pdfEntry.cropLeft, pdfEntry.cropTop,
+                pdfEntry.cropRight, pdfEntry.cropBottom);
+        sketchView.loadFromJson(allAnnotations.optJSONObject(vp.getAnnotationKey()));
+
+        final int pdfIdx = vp.pdfPageIndex;
+        final boolean wantDark = (readingMode == SmartDarkFilter.Mode.SMART_DARK);
+        CachedPage hit = pageCache != null ? pageCache.get(pdfIdx) : null;
+        if (hit != null && hit.isSmartDark == wantDark && hit.bitmap != null && !hit.bitmap.isRecycled()) {
+            activeCachedPage = hit;
+            sketchView.setUnderlayBitmap(hit.bitmap, hit.pageW, hit.pageH);
+            refreshPageChrome();
+            prewarmAdjacentPages(virtualIndex, wantDark);
+            return;
+        }
+
+        // Render asynchronously on dedicated single-thread executor (500+ page friendly!)
+        final int requestVirtualIdx = virtualIndex;
+        renderExecutor.execute(() -> {
+            CachedPage rendered = renderPdfPageCached(pdfIdx, wantDark, 1.45f);
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed() || currentVirtualIndex != requestVirtualIdx) return;
+                if (rendered != null) {
+                    activeCachedPage = rendered;
+                    if (pageCache != null) pageCache.put(pdfIdx, rendered);
+                    sketchView.setUnderlayBitmap(rendered.bitmap, rendered.pageW, rendered.pageH);
+                }
+                refreshPageChrome();
+                prewarmAdjacentPages(requestVirtualIdx, wantDark);
+            });
+        });
+        refreshPageChrome();
+    }
+
+    private void prewarmAdjacentPages(int centerVirtualIdx, boolean wantDark) {
+        if (pageCache == null || pdfRenderer == null) return;
+        int[] neighbors = new int[] { centerVirtualIdx - 1, centerVirtualIdx + 1 };
+        for (int n : neighbors) {
+            if (n < 0 || n >= virtualPages.size()) continue;
+            VirtualPage vp = virtualPages.get(n);
+            if (vp.isNote) continue;
+            final int pdfIdx = vp.pdfPageIndex;
+            CachedPage existing = pageCache.get(pdfIdx);
+            if (existing != null && existing.isSmartDark == wantDark) continue;
+            renderExecutor.execute(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (pageCache != null && pageCache.get(pdfIdx) != null) return;
+                CachedPage p = renderPdfPageCached(pdfIdx, wantDark, 1.2f);
+                if (p != null && pageCache != null) {
+                    pageCache.put(pdfIdx, p);
+                }
+            });
+        }
+    }
+
+    private CachedPage renderPdfPageCached(int pdfPageIndex, boolean wantSmartDark, float targetMult) {
+        synchronized (rendererLock) {
+            if (pdfRenderer == null || pdfPageIndex < 0 || pdfPageIndex >= pdfEntry.pageCount) return null;
+            PdfRenderer.Page page = null;
             try {
+                page = pdfRenderer.openPage(pdfPageIndex);
                 int pw = page.getWidth();
                 int ph = page.getHeight();
-                float scale = Math.min(2.5f, Math.max(1.5f,
-                        (getResources().getDisplayMetrics().widthPixels * 1.5f) / Math.max(1, pw)));
+                float scale = Math.min(2.2f, Math.max(1.0f,
+                        (getResources().getDisplayMetrics().widthPixels * targetMult) / Math.max(1, pw)));
                 int bmpW = Math.max(1, Math.round(pw * scale));
                 int bmpH = Math.max(1, Math.round(ph * scale));
-                Bitmap bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888);
-                bmp.eraseColor(Color.WHITE);
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-
-                if (currentRenderedPage != null && !currentRenderedPage.isRecycled()) {
-                    sketchView.setUnderlayBitmap(null, pw, ph);
-                    currentRenderedPage.recycle();
+                Bitmap raw = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888);
+                raw.eraseColor(Color.WHITE);
+                page.render(raw, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                if (wantSmartDark) {
+                    Bitmap dark = SmartDarkFilter.transformToSmartDark(raw);
+                    raw.recycle();
+                    return (dark != null) ? new CachedPage(dark, pw, ph, true) : null;
                 }
-                currentRenderedPage = bmp;
-                sketchView.setUnderlayBitmap(bmp, pw, ph);
-                sketchView.loadFromJson(allAnnotations.optJSONObject(vp.getAnnotationKey()));
+                return new CachedPage(raw, pw, ph, false);
+            } catch (RuntimeException e) {
+                return null;
             } finally {
-                page.close();
+                if (page != null) page.close();
             }
         }
-        refreshPageChrome();
     }
 
     private void refreshPageChrome() {
@@ -1121,9 +1278,24 @@ public class PdfAnnotatorActivity extends Activity {
         bookmarkBtn.setBackground(makeRounded(
                 isBm ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
 
-        tintBtn.setTextColor(warmTintEnabled ? palette.activePillText : palette.textPrimary);
+        boolean styled = readingMode != SmartDarkFilter.Mode.ORIGINAL;
+        tintBtn.setText(readingMode.label);
+        tintBtn.setTextColor(styled ? palette.activePillText : palette.textPrimary);
         tintBtn.setBackground(makeRounded(
-                warmTintEnabled ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+                styled ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+
+        if (marginsBtn != null) {
+            boolean hm = pdfEntry.hasMargins();
+            marginsBtn.setTextColor(hm ? palette.activePillText : palette.textPrimary);
+            marginsBtn.setBackground(makeRounded(
+                    hm ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (cropBtn != null) {
+            boolean hc = pdfEntry.hasCrop();
+            cropBtn.setTextColor(hc ? palette.activePillText : palette.textPrimary);
+            cropBtn.setBackground(makeRounded(
+                    hc ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
 
         VirtualPage vp = virtualPages.get(currentVirtualIndex);
         String prefix = vp.isNote ? "Note " : "Page ";
@@ -1212,24 +1384,48 @@ public class PdfAnnotatorActivity extends Activity {
                         }
                         doc.finishPage(dst);
                     } else {
-                        PdfRenderer.Page src = pdfRenderer.openPage(vp.pdfPageIndex);
-                        int pw = src.getWidth();
-                        int ph = src.getHeight();
-                        defaultW = pw;
-                        defaultH = ph;
-                        Bitmap pageBmp = Bitmap.createBitmap(pw * 2, ph * 2, Bitmap.Config.ARGB_8888);
-                        pageBmp.eraseColor(Color.WHITE);
-                        src.render(pageBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
-                        src.close();
+                        int pw, ph;
+                        Bitmap pageBmp;
+                        synchronized (rendererLock) {
+                            PdfRenderer.Page src = pdfRenderer.openPage(vp.pdfPageIndex);
+                            pw = src.getWidth();
+                            ph = src.getHeight();
+                            defaultW = pw;
+                            defaultH = ph;
+                            pageBmp = Bitmap.createBitmap(pw * 2, ph * 2, Bitmap.Config.ARGB_8888);
+                            pageBmp.eraseColor(Color.WHITE);
+                            src.render(pageBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+                            src.close();
+                        }
 
-                        PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(pw, ph, i + 1).create();
+                        int mL = Math.round(pw * pdfEntry.marginLeftPct);
+                        int mT = Math.round(ph * pdfEntry.marginTopPct);
+                        int mR = Math.round(pw * pdfEntry.marginRightPct);
+                        int mB = Math.round(ph * pdfEntry.marginBottomPct);
+                        int outW = pw + mL + mR;
+                        int outH = ph + mT + mB;
+
+                        PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(outW, outH, i + 1).create();
                         PdfDocument.Page dst = doc.startPage(info);
                         Canvas c = dst.getCanvas();
-                        c.drawBitmap(pageBmp, null, new Rect(0, 0, pw, ph), null);
+                        c.drawColor(Color.WHITE);
+                        if (pdfEntry.marginRuled && (mL > 0 || mT > 0 || mR > 0 || mB > 0)) {
+                            Paint lineP = new Paint(Paint.ANTI_ALIAS_FLAG);
+                            lineP.setColor(0x33765A40);
+                            lineP.setStrokeWidth(0.9f);
+                            float step = Math.max(18f, ph / 32f);
+                            for (float ry = step; ry < outH; ry += step) {
+                                c.drawLine(6f, ry, outW - 6f, ry, lineP);
+                            }
+                        }
+                        c.drawBitmap(pageBmp, null, new Rect(mL, mT, mL + pw, mT + ph), null);
                         pageBmp.recycle();
 
                         if (pageAnn != null) {
+                            c.save();
+                            c.translate(mL, mT);
                             drawAnnotationJsonOnMainOrScratch(c, pageAnn, pw, ph, null, null);
+                            c.restore();
                         }
                         doc.finishPage(dst);
                     }
@@ -1702,9 +1898,295 @@ public class PdfAnnotatorActivity extends Activity {
         }
     }
 
+    private LinearLayout buildMarginsMenu() {
+        LinearLayout pop = new LinearLayout(this);
+        pop.setOrientation(LinearLayout.VERTICAL);
+        pop.setBackground(makeRounded(palette.card, dp(20), palette.border, dp(1)));
+        pop.setElevation(dp(16));
+        pop.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Expand Page Margins");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTextColor(palette.textPrimary);
+        pop.addView(title);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(8);
+        rlp.bottomMargin = dp(8);
+
+        TextView lBtn = makePill("L: " + Math.round(pdfEntry.marginLeftPct * 100) + "%", pdfEntry.marginLeftPct > 0f);
+        TextView rBtn = makePill("R: " + Math.round(pdfEntry.marginRightPct * 100) + "%", pdfEntry.marginRightPct > 0f);
+        TextView tBtn = makePill("T: " + Math.round(pdfEntry.marginTopPct * 100) + "%", pdfEntry.marginTopPct > 0f);
+        TextView bBtn = makePill("B: " + Math.round(pdfEntry.marginBottomPct * 100) + "%", pdfEntry.marginBottomPct > 0f);
+
+        lBtn.setOnClickListener(v -> {
+            pdfEntry.marginLeftPct = nextMarginPct(pdfEntry.marginLeftPct);
+            applyMarginsAndStyle(lBtn, "L", pdfEntry.marginLeftPct);
+        });
+        rBtn.setOnClickListener(v -> {
+            pdfEntry.marginRightPct = nextMarginPct(pdfEntry.marginRightPct);
+            applyMarginsAndStyle(rBtn, "R", pdfEntry.marginRightPct);
+        });
+        tBtn.setOnClickListener(v -> {
+            pdfEntry.marginTopPct = nextMarginPct(pdfEntry.marginTopPct);
+            applyMarginsAndStyle(tBtn, "T", pdfEntry.marginTopPct);
+        });
+        bBtn.setOnClickListener(v -> {
+            pdfEntry.marginBottomPct = nextMarginPct(pdfEntry.marginBottomPct);
+            applyMarginsAndStyle(bBtn, "B", pdfEntry.marginBottomPct);
+        });
+
+        row.addView(lBtn, gap(5));
+        row.addView(rBtn, gap(5));
+        row.addView(tBtn, gap(5));
+        row.addView(bBtn);
+        pop.addView(row, rlp);
+
+        LinearLayout optRow = new LinearLayout(this);
+        optRow.setOrientation(LinearLayout.HORIZONTAL);
+        optRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView ruledToggle = makePill(pdfEntry.marginRuled ? "Ruled Lines" : "Plain Margin", pdfEntry.marginRuled);
+        ruledToggle.setOnClickListener(v -> {
+            pdfEntry.marginRuled = !pdfEntry.marginRuled;
+            ruledToggle.setText(pdfEntry.marginRuled ? "Ruled Lines" : "Plain Margin");
+            ruledToggle.setTextColor(pdfEntry.marginRuled ? palette.activePillText : palette.textPrimary);
+            ruledToggle.setBackground(makeRounded(
+                    pdfEntry.marginRuled ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+            sketchView.setPdfMargins(pdfEntry.marginLeftPct, pdfEntry.marginTopPct,
+                    pdfEntry.marginRightPct, pdfEntry.marginBottomPct, pdfEntry.marginRuled);
+            scheduleAutoSave();
+        });
+        optRow.addView(ruledToggle, gap(8));
+
+        TextView resetBtn = makePill("Reset", false);
+        resetBtn.setOnClickListener(v -> {
+            pdfEntry.marginLeftPct = 0f;
+            pdfEntry.marginTopPct = 0f;
+            pdfEntry.marginRightPct = 0f;
+            pdfEntry.marginBottomPct = 0f;
+            applyMarginsAndStyle(lBtn, "L", 0f);
+            applyMarginsAndStyle(rBtn, "R", 0f);
+            applyMarginsAndStyle(tBtn, "T", 0f);
+            applyMarginsAndStyle(bBtn, "B", 0f);
+            closePopovers();
+        });
+        optRow.addView(resetBtn);
+        pop.addView(optRow);
+        return pop;
+    }
+
+    private float nextMarginPct(float cur) {
+        if (cur < 0.1f) return 0.25f;
+        if (cur < 0.4f) return 0.50f;
+        return 0f;
+    }
+
+    private void applyMarginsAndStyle(TextView chip, String side, float pct) {
+        boolean active = pct > 0.001f;
+        chip.setText(side + ": " + Math.round(pct * 100) + "%");
+        chip.setTextColor(active ? palette.activePillText : palette.textPrimary);
+        chip.setBackground(makeRounded(active ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        sketchView.setPdfMargins(pdfEntry.marginLeftPct, pdfEntry.marginTopPct,
+                pdfEntry.marginRightPct, pdfEntry.marginBottomPct, pdfEntry.marginRuled);
+        refreshPageChrome();
+        scheduleAutoSave();
+    }
+
+    private FrameLayout buildCropOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0xE01E160D);
+        overlay.setClickable(true);
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setPadding(dp(18), dp(20), dp(18), dp(20));
+        sheet.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        TextView title = new TextView(this);
+        title.setText("Crop Reading View");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        title.setTextColor(ThemePalette.CREAM);
+        sheet.addView(title);
+
+        TextView hint = new TextView(this);
+        hint.setText("Drag edges to trim white textbook borders (non-destructive)");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setTextColor(ThemePalette.CHAMPAGNE);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = dp(4);
+        hlp.bottomMargin = dp(12);
+        sheet.addView(hint, hlp);
+
+        cropOverlayView = new CropOverlayView(this);
+        sheet.addView(cropOverlayView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(14);
+
+        TextView cancel = makePill("Cancel", false);
+        cancel.setOnClickListener(v -> overlay.setVisibility(View.GONE));
+        actions.addView(cancel, gap(8));
+
+        TextView reset = makePill("Reset Full Page", false);
+        reset.setOnClickListener(v -> {
+            pdfEntry.cropLeft = 0f;
+            pdfEntry.cropTop = 0f;
+            pdfEntry.cropRight = 1f;
+            pdfEntry.cropBottom = 1f;
+            sketchView.setPdfCropRect(0f, 0f, 1f, 1f);
+            refreshPageChrome();
+            scheduleAutoSave();
+            overlay.setVisibility(View.GONE);
+        });
+        actions.addView(reset, gap(8));
+
+        TextView apply = makePill("Apply Crop", true);
+        apply.setOnClickListener(v -> {
+            pdfEntry.cropLeft = cropOverlayView.cropL;
+            pdfEntry.cropTop = cropOverlayView.cropT;
+            pdfEntry.cropRight = cropOverlayView.cropR;
+            pdfEntry.cropBottom = cropOverlayView.cropB;
+            sketchView.setPdfCropRect(pdfEntry.cropLeft, pdfEntry.cropTop,
+                    pdfEntry.cropRight, pdfEntry.cropBottom);
+            refreshPageChrome();
+            scheduleAutoSave();
+            overlay.setVisibility(View.GONE);
+        });
+        actions.addView(apply);
+
+        sheet.addView(actions, alp);
+        overlay.addView(sheet, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        return overlay;
+    }
+
+    private void openCropOverlay() {
+        if (activeCachedPage == null || activeCachedPage.bitmap == null || activeCachedPage.bitmap.isRecycled()) {
+            Toast.makeText(this, "Open a PDF page to crop", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        closePopovers();
+        cropOverlayView.setState(activeCachedPage.bitmap,
+                pdfEntry.cropLeft, pdfEntry.cropTop, pdfEntry.cropRight, pdfEntry.cropBottom);
+        cropOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private final class CropOverlayView extends View {
+        private Bitmap previewBmp;
+        float cropL = 0f, cropT = 0f, cropR = 1f, cropB = 1f;
+        private final RectF imgRect = new RectF();
+        private final Paint dimPaint = new Paint();
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int dragEdge = 0; // 1=L, 2=T, 3=R, 4=B
+
+        CropOverlayView(Context ctx) {
+            super(ctx);
+            dimPaint.setColor(0x99000000);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(dp(2));
+            borderPaint.setColor(ThemePalette.CHAMPAGNE);
+            handlePaint.setStyle(Paint.Style.FILL);
+            handlePaint.setColor(ThemePalette.CREAM);
+        }
+
+        void setState(Bitmap bmp, float l, float t, float r, float b) {
+            this.previewBmp = bmp;
+            this.cropL = l;
+            this.cropT = t;
+            this.cropR = r;
+            this.cropB = b;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            if (previewBmp == null || previewBmp.isRecycled()) return;
+            float vw = getWidth(), vh = getHeight();
+            float scale = Math.min(vw / previewBmp.getWidth(), vh / previewBmp.getHeight());
+            float dw = previewBmp.getWidth() * scale;
+            float dh = previewBmp.getHeight() * scale;
+            float ox = (vw - dw) * 0.5f;
+            float oy = (vh - dh) * 0.5f;
+            imgRect.set(ox, oy, ox + dw, oy + dh);
+            c.drawBitmap(previewBmp, null, imgRect, null);
+
+            float cl = ox + dw * cropL;
+            float ct = oy + dh * cropT;
+            float cr = ox + dw * cropR;
+            float cb = oy + dh * cropB;
+
+            c.drawRect(ox, oy, ox + dw, ct, dimPaint);
+            c.drawRect(ox, cb, ox + dw, oy + dh, dimPaint);
+            c.drawRect(ox, ct, cl, cb, dimPaint);
+            c.drawRect(cr, ct, ox + dw, cb, dimPaint);
+            c.drawRect(cl, ct, cr, cb, borderPaint);
+
+            float hr = dp(9);
+            c.drawCircle(cl, (ct + cb) * 0.5f, hr, handlePaint);
+            c.drawCircle(cr, (ct + cb) * 0.5f, hr, handlePaint);
+            c.drawCircle((cl + cr) * 0.5f, ct, hr, handlePaint);
+            c.drawCircle((cl + cr) * 0.5f, cb, hr, handlePaint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (imgRect.isEmpty()) return false;
+            float x = e.getX(), y = e.getY();
+            float cl = imgRect.left + imgRect.width() * cropL;
+            float ct = imgRect.top + imgRect.height() * cropT;
+            float cr = imgRect.left + imgRect.width() * cropR;
+            float cb = imgRect.top + imgRect.height() * cropB;
+            float tol = dp(30);
+
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                float dL = Math.abs(x - cl);
+                float dR = Math.abs(x - cr);
+                float dT = Math.abs(y - ct);
+                float dB = Math.abs(y - cb);
+                float min = Math.min(Math.min(dL, dR), Math.min(dT, dB));
+                if (min > tol) { dragEdge = 0; return true; }
+                if (min == dL) dragEdge = 1;
+                else if (min == dT) dragEdge = 2;
+                else if (min == dR) dragEdge = 3;
+                else dragEdge = 4;
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_MOVE && dragEdge != 0) {
+                float nx = (x - imgRect.left) / Math.max(1f, imgRect.width());
+                float ny = (y - imgRect.top) / Math.max(1f, imgRect.height());
+                if (dragEdge == 1) cropL = Math.max(0f, Math.min(0.45f, nx));
+                else if (dragEdge == 2) cropT = Math.max(0f, Math.min(0.45f, ny));
+                else if (dragEdge == 3) cropR = Math.max(0.55f, Math.min(1f, nx));
+                else if (dragEdge == 4) cropB = Math.max(0.55f, Math.min(1f, ny));
+                invalidate();
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                dragEdge = 0;
+            }
+            return true;
+        }
+    }
+
     private void closePopovers() {
         colorStudio.setVisibility(View.GONE);
         inkToTextMenu.setVisibility(View.GONE);
+        if (marginsMenu != null) marginsMenu.setVisibility(View.GONE);
         if (eraserMenu != null) eraserMenu.setVisibility(View.GONE);
         if (stickerDrawer != null) stickerDrawer.setVisibility(View.GONE);
     }
@@ -1712,6 +2194,7 @@ public class PdfAnnotatorActivity extends Activity {
     private boolean isAnyPopoverOpen() {
         return colorStudio.getVisibility() == View.VISIBLE
                 || inkToTextMenu.getVisibility() == View.VISIBLE
+                || (marginsMenu != null && marginsMenu.getVisibility() == View.VISIBLE)
                 || (eraserMenu != null && eraserMenu.getVisibility() == View.VISIBLE)
                 || (stickerDrawer != null && stickerDrawer.getVisibility() == View.VISIBLE);
     }
@@ -1726,12 +2209,22 @@ public class PdfAnnotatorActivity extends Activity {
                 readMode ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
 
         penBtn.setActive(!readMode && t == SketchView.Tool.PEN);
+        inkToTextBtn.setVisibility(prefs.isShowWriteTextTool() ? View.VISIBLE : View.GONE);
         inkToTextBtn.setActive(!readMode && t == SketchView.Tool.INK_TO_TEXT);
         hlBtn.setActive(!readMode && t == SketchView.Tool.HIGHLIGHTER
                 && he != SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
         underlineBtn.setActive(!readMode && t == SketchView.Tool.HIGHLIGHTER
                 && he == SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
-        if (lassoBtn != null) lassoBtn.setActive(!readMode && t == SketchView.Tool.LASSO);
+        if (lassoBtn != null) {
+            lassoBtn.setVisibility(prefs.isShowLassoTool() ? View.VISIBLE : View.GONE);
+            lassoBtn.setActive(!readMode && t == SketchView.Tool.LASSO);
+        }
+        if (stickerBtn != null) {
+            stickerBtn.setVisibility(prefs.isShowStickerTool() ? View.VISIBLE : View.GONE);
+        }
+        if (marginsBtn != null) {
+            marginsBtn.setVisibility(prefs.isShowMarginTool() ? View.VISIBLE : View.GONE);
+        }
         if (textBtn != null) textBtn.setActive(!readMode && t == SketchView.Tool.TEXT);
         eraserBtn.setActive(!readMode && t == SketchView.Tool.ERASER);
         updateColorDot();
@@ -1747,20 +2240,22 @@ public class PdfAnnotatorActivity extends Activity {
 
     private void closePdfResources() {
         if (sketchView != null) sketchView.setUnderlayBitmap(null, 0f, 0f);
-        if (currentRenderedPage != null && !currentRenderedPage.isRecycled()) {
-            currentRenderedPage.recycle();
-            currentRenderedPage = null;
+        activeCachedPage = null;
+        if (pageCache != null) {
+            pageCache.evictAll();
         }
-        if (pdfRenderer != null) {
-            pdfRenderer.close();
-            pdfRenderer = null;
-        }
-        if (pfd != null) {
-            try {
-                pfd.close();
-            } catch (IOException ignored) {
+        synchronized (rendererLock) {
+            if (pdfRenderer != null) {
+                pdfRenderer.close();
+                pdfRenderer = null;
             }
-            pfd = null;
+            if (pfd != null) {
+                try {
+                    pfd.close();
+                } catch (IOException ignored) {
+                }
+                pfd = null;
+            }
         }
     }
 
