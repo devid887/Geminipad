@@ -35,6 +35,8 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -193,17 +195,14 @@ public class PdfAnnotatorActivity extends Activity {
     private LinearLayout pageGridContainer;
     private TextView bookmarksFilterPill;
 
-    private IconGlyphView penBtn;
-    private IconGlyphView inkToTextBtn;
-    private IconGlyphView hlBtn;
-    private IconGlyphView underlineBtn;
-    private IconGlyphView lassoBtn;
-    private IconGlyphView textBtn;
-    private IconGlyphView stickerBtn;
-    private IconGlyphView eraserBtn;
-    private IconGlyphView undoBtn;
-    private IconGlyphView redoBtn;
-    private View colorDot;
+    private View topBarView;
+    private View pageRowView;
+    private View exitFullscreenPill;
+    private boolean fullscreenEnabled = false;
+    private FrameLayout stageRef;
+    private StudioToolbarView studioToolbar;
+    private PenStudioPopover penStudioPopover;
+    private LinearLayout moreMenu;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -269,6 +268,15 @@ public class PdfAnnotatorActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (sketchView != null) sketchView.resumeAnimations();
+        if (fullscreenEnabled) applySystemBarsForFullscreen(true);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && fullscreenEnabled) {
+            applySystemBarsForFullscreen(true);
+        }
     }
 
     @Override
@@ -418,6 +426,7 @@ public class PdfAnnotatorActivity extends Activity {
             top.addView(aiPill, gap(6));
         }
 
+        topBarView = top;
         savedPill = new TextView(this);
         savedPill.setText("Saved ✓");
         savedPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
@@ -425,11 +434,16 @@ public class PdfAnnotatorActivity extends Activity {
         savedPill.setTextColor(palette.readyColor);
         savedPill.setBackground(makeRounded(palette.readyBg, dp(999), 0, 0));
         savedPill.setPadding(dp(8), dp(3), dp(8), dp(3));
-        top.addView(savedPill);
+        top.addView(savedPill, gap(4));
+
+        IconGlyphView fsBtn = makeIcon(IconGlyphView.Glyph.FULLSCREEN, "Full-Screen", 34);
+        fsBtn.setOnClickListener(v -> setFullscreen(true));
+        top.addView(fsBtn);
         column.addView(top);
 
-        // Header Row 2 (scrollable so small phones stay clean): Bookmark, Reading Mode, Margins, Crop, Page Bar, Insert Note
+        // Header Row 2 (scrollable so small phones stay clean): Read/Annotate, Bookmark, Reading Mode, Margins, Crop, Page Bar, Insert Note
         HorizontalScrollView pageRowScroll = new HorizontalScrollView(this);
+        pageRowView = pageRowScroll;
         pageRowScroll.setBackgroundColor(palette.card);
         pageRowScroll.setHorizontalScrollBarEnabled(false);
 
@@ -437,6 +451,10 @@ public class PdfAnnotatorActivity extends Activity {
         pageRow.setOrientation(LinearLayout.HORIZONTAL);
         pageRow.setGravity(Gravity.CENTER_VERTICAL);
         pageRow.setPadding(dp(10), dp(4), dp(10), dp(8));
+
+        readModePill = makePill("Annotate", false);
+        readModePill.setOnClickListener(v -> toggleReadMode());
+        pageRow.addView(readModePill, gap(6));
 
         bookmarkBtn = makePill("☆", false);
         bookmarkBtn.setOnClickListener(v -> toggleBookmark());
@@ -488,6 +506,7 @@ public class PdfAnnotatorActivity extends Activity {
 
         // Stage
         FrameLayout stage = new FrameLayout(this);
+        stageRef = stage;
         sketchView = new SketchView(this);
         sketchView.setPdfPageMode(true);
         sketchView.setPdfReadingMode(readingMode);
@@ -496,8 +515,14 @@ public class PdfAnnotatorActivity extends Activity {
         sketchView.setPdfCropRect(pdfEntry.cropLeft, pdfEntry.cropTop,
                 pdfEntry.cropRight, pdfEntry.cropBottom);
         sketchView.setLowPowerMode(prefs.isLowPowerReading());
-        sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
-        sketchView.setHighlighterEngine(SketchView.HighlighterEngine.CHISEL);
+        SketchView.PenEngine initPen = SketchView.PenEngine.fromName(prefs.getPenEngineName());
+        SketchView.HighlighterEngine initHl = SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName());
+        sketchView.setPenEngine(initPen);
+        sketchView.setHighlighterEngine(initHl);
+        sketchView.setPenSizeDp(prefs.getPenSizeDp(initPen.name()));
+        sketchView.setPenOpacityPercent(prefs.getPenOpacityPercent(initPen.name()));
+        sketchView.setHighlighterSizeDp(prefs.getHighlighterSizeDp(initHl.name()));
+        sketchView.setHighlighterOpacityPercent(prefs.getHighlighterOpacityPercent(initHl.name()));
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setInkColor(readingMode == SmartDarkFilter.Mode.SMART_DARK ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
@@ -505,12 +530,16 @@ public class PdfAnnotatorActivity extends Activity {
         sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
         sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
         sketchView.setOnWristRestHeightChangeListener(heightDp -> prefs.setWristRestHeightDp(heightDp));
+        sketchView.setOnWristRestCloseListener(() -> {
+            prefs.setWristRestEnabled(false);
+            if (studioToolbar != null) studioToolbar.setWristRestActive(false);
+            Toast.makeText(this, "Wrist Rest OFF", Toast.LENGTH_SHORT).show();
+        });
         sketchView.setDefaultTextStyle(
                 prefs.getDefaultFontSizeSp(), prefs.getDefaultFontStyleId(),
                 prefs.isDefaultFontBold(), prefs.isDefaultFontItalic());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
-            if (undoBtn != null) { undoBtn.setEnabled(canUndo); undoBtn.setAlpha(canUndo ? 1f : 0.35f); }
-            if (redoBtn != null) { redoBtn.setEnabled(canRedo); redoBtn.setAlpha(canRedo ? 1f : 0.35f); }
+            if (studioToolbar != null) studioToolbar.setHistoryState(canUndo, canRedo);
         });
         sketchView.setOnContentChangedListener(this::scheduleAutoSave);
         sketchView.setOnTextPlaceRequestListener(this::showTextPrompt);
@@ -556,14 +585,42 @@ public class PdfAnnotatorActivity extends Activity {
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.END);
-        cp.setMargins(0, 0, dp(14), dp(14));
+        cp.setMargins(0, 0, dp(16), dp(82));
         stage.addView(convertNowPill, cp);
+
+        penStudioPopover = new PenStudioPopover(this, palette, prefs, new PenStudioPopover.OnStyleChangedListener() {
+            @Override
+            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct) {
+                sketchView.setPenEngine(engine);
+                sketchView.setPenSizeDp(sizeDp);
+                sketchView.setPenOpacityPercent(opacityPct);
+                refreshToolbarState();
+            }
+
+            @Override
+            public void onHighlighterChanged(SketchView.HighlighterEngine engine, float sizeDp, int opacityPct) {
+                sketchView.setHighlighterEngine(engine);
+                sketchView.setHighlighterSizeDp(sizeDp);
+                sketchView.setHighlighterOpacityPercent(opacityPct);
+                refreshToolbarState();
+            }
+        });
+        penStudioPopover.setVisibility(View.GONE);
+        FrameLayout.LayoutParams pspLp = new FrameLayout.LayoutParams(
+                Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        pspLp.setMargins(dp(16), dp(12), dp(16), dp(82));
+        stage.addView(penStudioPopover, pspLp);
 
         colorStudio = new ColorStudioView(this, prefs, palette, sketchView.getCurrentInkColor(), col -> {
             if (colorStudioRecolorsSelection && sketchView.hasSelection()) {
                 sketchView.recolorSelection(col);
             } else {
                 sketchView.setInkColor(col);
+            }
+            if (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE) {
+                penStudioPopover.updateInkColor(col);
             }
             updateColorDot();
         });
@@ -591,6 +648,14 @@ public class PdfAnnotatorActivity extends Activity {
         eraserMenu.setVisibility(View.GONE);
         stage.addView(eraserMenu, bottomPopoverLp());
 
+        moreMenu = new LinearLayout(this);
+        moreMenu.setOrientation(LinearLayout.VERTICAL);
+        moreMenu.setBackground(makeRounded(palette.card, dp(18), palette.border, dp(1)));
+        moreMenu.setElevation(dp(28));
+        moreMenu.setPadding(dp(10), dp(10), dp(10), dp(10));
+        moreMenu.setVisibility(View.GONE);
+        stage.addView(moreMenu, bottomPopoverLp());
+
         stickerDrawer = new StickerDrawerView(this, palette, new StickerDrawerView.Listener() {
             @Override
             public void onStickerSelected(StickerStore.StickerItemMeta item) {
@@ -616,7 +681,7 @@ public class PdfAnnotatorActivity extends Activity {
         FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        sdLp.setMargins(dp(10), 0, dp(10), dp(8));
+        sdLp.setMargins(dp(14), 0, dp(14), dp(82));
         stage.addView(stickerDrawer, sdLp);
 
         textPromptBar = buildTextPromptBar();
@@ -632,126 +697,34 @@ public class PdfAnnotatorActivity extends Activity {
         ocrBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams oLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        oLp.setMargins(dp(14), dp(12), dp(14), 0);
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        oLp.setMargins(dp(16), 0, dp(16), dp(82));
         stage.addView(ocrBar, oLp);
+
+        // Movable, snap-to-edge Floating Studio Pill Toolbar
+        studioToolbar = buildFloatingStudioPill();
+        stage.addView(studioToolbar, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        studioToolbar.applyParentGravityAndMargins(false);
+        positionPopoversForEdge(studioToolbar.getCurrentEdge());
 
         column.addView(stage, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        // Bottom annotation dock (strictly elevated >= 24dp above SketchView Wrist Rest)
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setBackgroundColor(palette.card);
-        scroll.setElevation(dp(26));
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(7), dp(10), dp(8));
-
-        readModePill = makePill("Annotate", false);
-        readModePill.setOnClickListener(v -> toggleReadMode());
-        row.addView(readModePill, gap(6));
-
-        penBtn = makeIcon(IconGlyphView.Glyph.PEN, "Margin pen (tap again for 6 pen engines)", 34);
-        penBtn.setOnClickListener(v -> {
-            if (!readMode && sketchView.getTool() == SketchView.Tool.PEN) {
-                togglePopover(penMenu);
-            } else {
-                selectAnnotateTool(SketchView.Tool.PEN, null);
-            }
-        });
-        penBtn.setOnLongClickListener(v -> {
-            selectAnnotateTool(SketchView.Tool.PEN, null);
-            togglePopover(penMenu);
-            return true;
-        });
-        row.addView(penBtn, gap(3));
-
-        inkToTextBtn = makeIcon(IconGlyphView.Glyph.WRITE_TEXT, "Active Ink-to-Text mode (A✎)", 34);
-        inkToTextBtn.setOnClickListener(v -> {
-            if (sketchView.getTool() == SketchView.Tool.INK_TO_TEXT && !readMode) {
-                togglePopover(inkToTextMenu);
-            } else {
-                activateInkToTextMode();
-            }
-        });
-        row.addView(inkToTextBtn, gap(3));
-
-        hlBtn = makeIcon(IconGlyphView.Glyph.HIGHLIGHTER, "Chisel highlighter", 34);
-        hlBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.HIGHLIGHTER,
-                SketchView.HighlighterEngine.CHISEL));
-        row.addView(hlBtn, gap(3));
-
-        underlineBtn = makeIcon(IconGlyphView.Glyph.LINE, "Straight underline highlighter", 34);
-        underlineBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.HIGHLIGHTER,
-                SketchView.HighlighterEngine.STRAIGHT_UNDERLINE));
-        row.addView(underlineBtn, gap(3));
-
-        lassoBtn = makeIcon(IconGlyphView.Glyph.LASSO, "Lasso select & resize", 34);
-        lassoBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.LASSO, null));
-        row.addView(lassoBtn, gap(3));
-
-        textBtn = makeIcon(IconGlyphView.Glyph.TEXT, "Text label", 34);
-        textBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.TEXT, null));
-        row.addView(textBtn, gap(3));
-
-        stickerBtn = makeIcon(IconGlyphView.Glyph.STICKER, "Stickers & GIFs", 34);
-        stickerBtn.setOnClickListener(v -> {
-            readMode = false;
-            stickerDrawer.refresh();
-            togglePopover(stickerDrawer);
-            refreshToolbarState();
-        });
-        row.addView(stickerBtn, gap(3));
-
-        eraserBtn = makeIcon(IconGlyphView.Glyph.ERASER, "Eraser (tap again for size/mode)", 34);
-        eraserBtn.setOnClickListener(v -> {
-            if (!readMode && sketchView.getTool() == SketchView.Tool.ERASER) {
-                togglePopover(eraserMenu);
-            } else {
-                selectAnnotateTool(SketchView.Tool.ERASER, null);
-            }
-        });
-        eraserBtn.setOnLongClickListener(v -> {
-            selectAnnotateTool(SketchView.Tool.ERASER, null);
-            togglePopover(eraserMenu);
-            return true;
-        });
-        row.addView(eraserBtn, gap(3));
-
-        FrameLayout colorWrap = new FrameLayout(this);
-        colorWrap.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-        colorDot = new View(this);
-        colorWrap.addView(colorDot, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        colorWrap.setOnClickListener(v -> {
-            colorStudioRecolorsSelection = false;
-            togglePopover(colorStudio);
-        });
-        row.addView(colorWrap, gap(3));
-
-        undoBtn = makeIcon(IconGlyphView.Glyph.UNDO, "Undo", 32);
-        undoBtn.setOnClickListener(v -> sketchView.undo());
-        row.addView(undoBtn, gap(2));
-
-        redoBtn = makeIcon(IconGlyphView.Glyph.REDO, "Redo", 32);
-        redoBtn.setOnClickListener(v -> sketchView.redo());
-        row.addView(redoBtn, gap(4));
-
-        IconGlyphView sharePdfBtn = makeIcon(IconGlyphView.Glyph.SHARE, "Share Annotated PDF", 34);
-        sharePdfBtn.setOnClickListener(v -> exportAnnotatedPdf(true));
-        row.addView(sharePdfBtn, gap(3));
-
-        IconGlyphView exportBtn = makeIcon(IconGlyphView.Glyph.EXPORT_PDF, "Save Annotated PDF", 36);
-        exportBtn.setPrimaryPill(true);
-        exportBtn.setAccentColor(palette.activePillBg);
-        exportBtn.setActiveIconColor(palette.activePillText);
-        exportBtn.setOnClickListener(v -> exportAnnotatedPdf(false));
-        row.addView(exportBtn, gap(0));
-
-        scroll.addView(row);
-        column.addView(scroll);
         root.addView(column);
+
+        // Subtle semi-transparent Exit Full-Screen pill (alpha 0.65)
+        IconGlyphView exitFsBtn = makeIcon(IconGlyphView.Glyph.EXIT_FULLSCREEN, "Exit Full-Screen", 38);
+        exitFsBtn.setAlpha(0.65f);
+        exitFsBtn.setBackground(makeRounded(palette.dockBg, dp(999), palette.dockBorder, dp(1)));
+        exitFsBtn.setElevation(dp(30));
+        exitFsBtn.setVisibility(View.GONE);
+        exitFsBtn.setOnClickListener(v -> setFullscreen(false));
+        exitFullscreenPill = exitFsBtn;
+        FrameLayout.LayoutParams efsLp = new FrameLayout.LayoutParams(
+                dp(38), dp(38), Gravity.TOP | Gravity.END);
+        efsLp.setMargins(0, dp(14), dp(14), 0);
+        root.addView(exitFullscreenPill, efsLp);
 
         pageGridOverlay = buildPageGridOverlay();
         pageGridOverlay.setElevation(dp(32));
@@ -766,6 +739,267 @@ public class PdfAnnotatorActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         return root;
+    }
+
+    private StudioToolbarView buildFloatingStudioPill() {
+        StudioToolbarView pill = new StudioToolbarView(this, palette, prefs, new StudioToolbarView.OnActionListener() {
+            @Override
+            public void onPenClicked(View anchor, boolean wasActive) {
+                if (!readMode && wasActive) {
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                    togglePopover(penStudioPopover);
+                } else {
+                    selectAnnotateTool(SketchView.Tool.PEN, null);
+                }
+            }
+
+            @Override
+            public void onHighlighterClicked(View anchor, boolean wasActive) {
+                if (!readMode && wasActive) {
+                    penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
+                    togglePopover(penStudioPopover);
+                } else {
+                    selectAnnotateTool(SketchView.Tool.HIGHLIGHTER, sketchView.getHighlighterEngine());
+                }
+            }
+
+            @Override
+            public void onWriteTextClicked(View anchor) {
+                if (!readMode && sketchView.getTool() == SketchView.Tool.INK_TO_TEXT) {
+                    togglePopover(inkToTextMenu);
+                } else {
+                    activateInkToTextMode();
+                }
+            }
+
+            @Override
+            public void onEraserClicked(View anchor, boolean wasActive) {
+                if (!readMode && wasActive) {
+                    togglePopover(eraserMenu);
+                } else {
+                    selectAnnotateTool(SketchView.Tool.ERASER, null);
+                }
+            }
+
+            @Override
+            public void onLassoClicked() {
+                selectAnnotateTool(SketchView.Tool.LASSO, null);
+            }
+
+            @Override
+            public void onColorSwatchClicked(View anchor) {
+                colorStudioRecolorsSelection = false;
+                togglePopover(colorStudio);
+            }
+
+            @Override
+            public void onSizeDotClicked(View anchor) {
+                if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
+                    penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
+                } else {
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                }
+                togglePopover(penStudioPopover);
+            }
+
+            @Override
+            public void onTextClicked() {
+                selectAnnotateTool(SketchView.Tool.TEXT, null);
+            }
+
+            @Override
+            public void onStickerClicked() {
+                readMode = false;
+                sketchView.setTool(SketchView.Tool.HAND);
+                stickerDrawer.refresh();
+                togglePopover(stickerDrawer);
+                refreshToolbarState();
+            }
+
+            @Override
+            public void onHandClicked() {
+                if (!readMode) {
+                    readMode = true;
+                    sketchView.setTool(SketchView.Tool.HAND);
+                } else {
+                    readMode = false;
+                    sketchView.setTool(SketchView.Tool.PEN);
+                }
+                closePopovers();
+                refreshToolbarState();
+            }
+
+            @Override
+            public void onWristRestClicked() {
+                toggleWristRest();
+            }
+
+            @Override
+            public void onMoreClicked(View anchor) {
+                rebuildMoreMenuContent();
+                togglePopover(moreMenu);
+            }
+
+            @Override
+            public void onUndoClicked() {
+                sketchView.undo();
+            }
+
+            @Override
+            public void onRedoClicked() {
+                sketchView.redo();
+            }
+
+            @Override
+            public void onEdgeChanged(BubblePrefs.DockEdge newEdge) {
+                positionPopoversForEdge(newEdge);
+            }
+
+            @Override
+            public void onCollapsedChanged(boolean collapsed) {
+                if (collapsed) closePopovers();
+            }
+        });
+        pill.setWristRestActive(prefs.isWristRestEnabled());
+        pill.setOptionalVisibility(prefs.isShowLassoTool(), prefs.isShowStickerTool(), prefs.isShowWriteTextTool());
+        return pill;
+    }
+
+    private void rebuildMoreMenuContent() {
+        if (moreMenu == null) return;
+        moreMenu.removeAllViews();
+
+        HorizontalScrollView s1 = new HorizontalScrollView(this);
+        s1.setHorizontalScrollBarEnabled(false);
+        LinearLayout r1 = new LinearLayout(this);
+        r1.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView wrPill = makePill(sketchView.isWristRestEnabled() ? "Wrist Rest: On" : "Wrist Rest: Off",
+                sketchView.isWristRestEnabled());
+        wrPill.setOnClickListener(v -> {
+            toggleWristRest();
+            closePopovers();
+        });
+        r1.addView(wrPill, gap(6));
+
+        TextView ulPill = makePill("Straight Underline",
+                !readMode && sketchView.getTool() == SketchView.Tool.HIGHLIGHTER
+                        && sketchView.getHighlighterEngine() == SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
+        ulPill.setOnClickListener(v -> {
+            closePopovers();
+            selectAnnotateTool(SketchView.Tool.HIGHLIGHTER, SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
+        });
+        r1.addView(ulPill, gap(6));
+
+        TextView fsPill = makePill(fullscreenEnabled ? "Exit Full-Screen" : "Full-Screen", fullscreenEnabled);
+        fsPill.setOnClickListener(v -> {
+            closePopovers();
+            setFullscreen(!fullscreenEnabled);
+        });
+        r1.addView(fsPill);
+        s1.addView(r1);
+        moreMenu.addView(s1);
+
+        HorizontalScrollView s2 = new HorizontalScrollView(this);
+        s2.setHorizontalScrollBarEnabled(false);
+        LinearLayout r2 = new LinearLayout(this);
+        r2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        r2Lp.topMargin = dp(8);
+
+        TextView marginsPill = makePill("Margins", false);
+        marginsPill.setOnClickListener(v -> togglePopover(marginsMenu));
+        r2.addView(marginsPill, gap(6));
+
+        TextView cropPill = makePill("Crop", false);
+        cropPill.setOnClickListener(v -> {
+            closePopovers();
+            openCropOverlay();
+        });
+        r2.addView(cropPill, gap(6));
+
+        TextView sharePill = makePill("Share PDF", false);
+        sharePill.setOnClickListener(v -> {
+            closePopovers();
+            exportAnnotatedPdf(true);
+        });
+        r2.addView(sharePill, gap(6));
+
+        TextView savePill = makePill("Save Annotated PDF", true);
+        savePill.setOnClickListener(v -> {
+            closePopovers();
+            exportAnnotatedPdf(false);
+        });
+        r2.addView(savePill);
+        s2.addView(r2);
+        moreMenu.addView(s2, r2Lp);
+    }
+
+    private void positionPopoversForEdge(BubblePrefs.DockEdge edge) {
+        if (stageRef == null) return;
+        int bottomM = (edge == BubblePrefs.DockEdge.BOTTOM) ? dp(82) : dp(16);
+        int topM = (edge == BubblePrefs.DockEdge.TOP) ? dp(126) : dp(16);
+        int grav = (edge == BubblePrefs.DockEdge.TOP)
+                ? (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
+                : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        View[] pops = new View[] { penStudioPopover, penMenu, inkToTextMenu, marginsMenu, eraserMenu, moreMenu, colorStudio, ocrBar };
+        for (View p : pops) {
+            if (p != null && p.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) p.getLayoutParams();
+                lp.gravity = grav;
+                lp.topMargin = topM;
+                lp.bottomMargin = bottomM;
+                p.setLayoutParams(lp);
+            }
+        }
+    }
+
+    private void toggleWristRest() {
+        boolean next = !sketchView.isWristRestEnabled();
+        prefs.setWristRestEnabled(next);
+        sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+        sketchView.setWristRestEnabled(next);
+        if (studioToolbar != null) studioToolbar.setWristRestActive(next);
+        Toast.makeText(this, next
+                ? "Wrist Rest ON — drag bar to resize"
+                : "Wrist Rest OFF", Toast.LENGTH_SHORT).show();
+    }
+
+    private void setFullscreen(boolean enabled) {
+        fullscreenEnabled = enabled;
+        if (topBarView != null) topBarView.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        if (pageRowView != null) pageRowView.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        if (exitFullscreenPill != null) exitFullscreenPill.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        applySystemBarsForFullscreen(enabled);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarsForFullscreen(boolean hide) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl != null) {
+                ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (hide) {
+                    ctrl.hide(WindowInsets.Type.systemBars());
+                } else {
+                    ctrl.show(WindowInsets.Type.systemBars());
+                }
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            if (hide) {
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            } else {
+                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            }
+        }
     }
 
     private LinearLayout buildPenMenu() {
@@ -932,7 +1166,6 @@ public class PdfAnnotatorActivity extends Activity {
                         runOnUiThread(() -> {
                             if (isFinishing() || isDestroyed()) return;
                             refreshPackStatusUi();
-                            if (sketchView != null) sketchView.clearInkBuffer();
                             lastOcrText = recognizedText;
                             ocrTextView.setText(recognizedText);
                             ocrBar.setVisibility(View.VISIBLE);
@@ -1010,9 +1243,16 @@ public class PdfAnnotatorActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         alp.topMargin = dp(8);
 
-        TextView dismiss = makePill("Dismiss", false);
-        dismiss.setOnClickListener(v -> ocrBar.setVisibility(View.GONE));
-        actions.addView(dismiss, gap(6));
+        TextView place = makePill("Place on Page", true);
+        place.setOnClickListener(v -> {
+            if (!lastOcrText.isEmpty()) {
+                sketchView.placeTextAtLastInkBounds(lastOcrText);
+                sketchView.clearInkBuffer();
+                scheduleAutoSave();
+            }
+            ocrBar.setVisibility(View.GONE);
+        });
+        actions.addView(place, gap(6));
 
         TextView copy = makePill("Copy", false);
         copy.setOnClickListener(v -> {
@@ -1025,14 +1265,9 @@ public class PdfAnnotatorActivity extends Activity {
         });
         actions.addView(copy, gap(6));
 
-        TextView place = makePill("Place on Page", true);
-        place.setOnClickListener(v -> {
-            if (!lastOcrText.isEmpty()) {
-                sketchView.placeTextAtLastInkBounds(lastOcrText);
-            }
-            ocrBar.setVisibility(View.GONE);
-        });
-        actions.addView(place);
+        TextView dismiss = makePill("Dismiss", false);
+        dismiss.setOnClickListener(v -> ocrBar.setVisibility(View.GONE));
+        actions.addView(dismiss);
 
         bar.addView(actions, alp);
         return bar;
@@ -2495,6 +2730,8 @@ public class PdfAnnotatorActivity extends Activity {
     }
 
     private void closePopovers() {
+        if (penStudioPopover != null) penStudioPopover.setVisibility(View.GONE);
+        if (moreMenu != null) moreMenu.setVisibility(View.GONE);
         colorStudio.setVisibility(View.GONE);
         if (penMenu != null) penMenu.setVisibility(View.GONE);
         inkToTextMenu.setVisibility(View.GONE);
@@ -2504,7 +2741,9 @@ public class PdfAnnotatorActivity extends Activity {
     }
 
     private boolean isAnyPopoverOpen() {
-        return colorStudio.getVisibility() == View.VISIBLE
+        return (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE)
+                || (moreMenu != null && moreMenu.getVisibility() == View.VISIBLE)
+                || colorStudio.getVisibility() == View.VISIBLE
                 || (penMenu != null && penMenu.getVisibility() == View.VISIBLE)
                 || inkToTextMenu.getVisibility() == View.VISIBLE
                 || (marginsMenu != null && marginsMenu.getVisibility() == View.VISIBLE)
@@ -2514,41 +2753,30 @@ public class PdfAnnotatorActivity extends Activity {
 
     private void refreshToolbarState() {
         SketchView.Tool t = sketchView.getTool();
-        SketchView.HighlighterEngine he = sketchView.getHighlighterEngine();
 
         readModePill.setText(readMode ? "Read Mode" : "Annotate");
         readModePill.setTextColor(readMode ? palette.activePillText : palette.textPrimary);
         readModePill.setBackground(makeRounded(
                 readMode ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
 
-        penBtn.setActive(!readMode && t == SketchView.Tool.PEN);
-        inkToTextBtn.setVisibility(prefs.isShowWriteTextTool() ? View.VISIBLE : View.GONE);
-        inkToTextBtn.setActive(!readMode && t == SketchView.Tool.INK_TO_TEXT);
-        hlBtn.setActive(!readMode && t == SketchView.Tool.HIGHLIGHTER
-                && he != SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
-        underlineBtn.setActive(!readMode && t == SketchView.Tool.HIGHLIGHTER
-                && he == SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
-        if (lassoBtn != null) {
-            lassoBtn.setVisibility(prefs.isShowLassoTool() ? View.VISIBLE : View.GONE);
-            lassoBtn.setActive(!readMode && t == SketchView.Tool.LASSO);
-        }
-        if (stickerBtn != null) {
-            stickerBtn.setVisibility(prefs.isShowStickerTool() ? View.VISIBLE : View.GONE);
-        }
         if (marginsBtn != null) {
             marginsBtn.setVisibility(prefs.isShowMarginTool() ? View.VISIBLE : View.GONE);
         }
-        if (textBtn != null) textBtn.setActive(!readMode && t == SketchView.Tool.TEXT);
-        eraserBtn.setActive(!readMode && t == SketchView.Tool.ERASER);
+        if (studioToolbar != null) {
+            studioToolbar.setOptionalVisibility(
+                    prefs.isShowLassoTool(), prefs.isShowStickerTool(), prefs.isShowWriteTextTool());
+            studioToolbar.refreshToolState(readMode ? SketchView.Tool.HAND : t);
+            studioToolbar.setWristRestActive(sketchView.isWristRestEnabled());
+        }
         updateColorDot();
     }
 
     private void updateColorDot() {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setShape(GradientDrawable.OVAL);
-        gd.setColor(sketchView.getCurrentInkColor());
-        gd.setStroke(dp(1), palette.border);
-        colorDot.setBackground(gd);
+        if (studioToolbar != null) {
+            boolean isHl = (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER);
+            float sz = isHl ? sketchView.getHighlighterSizeDp() : sketchView.getPenSizeDp();
+            studioToolbar.updateColorAndSize(sketchView.getCurrentInkColor(), sz, isHl);
+        }
     }
 
     private void closePdfResources() {
@@ -2596,7 +2824,7 @@ public class PdfAnnotatorActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        lp.bottomMargin = dp(10);
+        lp.bottomMargin = dp(82);
         return lp;
     }
 

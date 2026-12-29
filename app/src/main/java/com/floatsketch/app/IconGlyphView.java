@@ -54,7 +54,13 @@ public class IconGlyphView extends View {
         STUDIO,
         LASSO,
         STICKER,
-        SETTINGS
+        SETTINGS,
+        GRIP,
+        WRIST_REST,
+        MORE,
+        COLLAPSE,
+        FULLSCREEN,
+        EXIT_FULLSCREEN
     }
 
     public static final int ACCENT_CHAMPAGNE = ThemePalette.CHAMPAGNE;
@@ -270,6 +276,12 @@ public class IconGlyphView extends View {
             case LASSO: drawLasso(canvas, cx, cy, u); break;
             case STICKER: drawSticker(canvas, cx, cy, u); break;
             case SETTINGS: drawSettings(canvas, cx, cy, u); break;
+            case GRIP: drawGrip(canvas, cx, cy, u); break;
+            case WRIST_REST: drawWristRest(canvas, cx, cy, u); break;
+            case MORE: drawMore(canvas, cx, cy, u); break;
+            case COLLAPSE: drawCollapse(canvas, cx, cy, u); break;
+            case FULLSCREEN: drawFullscreen(canvas, cx, cy, u); break;
+            case EXIT_FULLSCREEN: drawExitFullscreen(canvas, cx, cy, u); break;
         }
     }
 
@@ -629,6 +641,77 @@ public class IconGlyphView extends View {
             float ey = cy + (float) Math.sin(ang) * outerR;
             canvas.drawLine(sx, sy, ex, ey, strokePaint);
         }
+    }
+
+    private void drawGrip(Canvas canvas, float cx, float cy, float u) {
+        // 6-dot drag grip handle (⋮⋮)
+        float r = dp(1.45f);
+        float dx = u * 0.28f;
+        float dy = u * 0.42f;
+        for (int row = -1; row <= 1; row++) {
+            canvas.drawCircle(cx - dx, cy + row * dy, r, fillPaint);
+            canvas.drawCircle(cx + dx, cy + row * dy, r, fillPaint);
+        }
+    }
+
+    private void drawWristRest(Canvas canvas, float cx, float cy, float u) {
+        // Rounded bottom cushion/shield with top grip divider bar
+        rect.set(cx - u * 0.78f, cy + u * 0.08f, cx + u * 0.78f, cy + u * 0.68f);
+        canvas.drawRoundRect(rect, dp(3f), dp(3f), strokePaint);
+        canvas.drawLine(cx - u * 0.78f, cy - u * 0.14f, cx + u * 0.78f, cy - u * 0.14f, strokePaint);
+        // Subtle floating stylus dot/tip above line
+        canvas.drawLine(cx - u * 0.30f, cy - u * 0.46f, cx + u * 0.22f, cy - u * 0.76f, strokePaint);
+        canvas.drawLine(cx - u * 0.36f, cy - u * 0.42f, cx - u * 0.20f, cy - u * 0.36f, strokePaint);
+    }
+
+    private void drawMore(Canvas canvas, float cx, float cy, float u) {
+        float r = dp(1.65f);
+        float d = u * 0.50f;
+        canvas.drawCircle(cx - d, cy, r, fillPaint);
+        canvas.drawCircle(cx, cy, r, fillPaint);
+        canvas.drawCircle(cx + d, cy, r, fillPaint);
+    }
+
+    private void drawCollapse(Canvas canvas, float cx, float cy, float u) {
+        path.reset();
+        path.moveTo(cx - u * 0.54f, cy - u * 0.22f);
+        path.lineTo(cx, cy + u * 0.34f);
+        path.lineTo(cx + u * 0.54f, cy - u * 0.22f);
+        canvas.drawPath(path, strokePaint);
+    }
+
+    private void drawFullscreen(Canvas canvas, float cx, float cy, float u) {
+        float d = u * 0.72f;
+        float k = u * 0.34f;
+        // Top-left
+        canvas.drawLine(cx - d, cy - d + k, cx - d, cy - d, strokePaint);
+        canvas.drawLine(cx - d, cy - d, cx - d + k, cy - d, strokePaint);
+        // Top-right
+        canvas.drawLine(cx + d - k, cy - d, cx + d, cy - d, strokePaint);
+        canvas.drawLine(cx + d, cy - d, cx + d, cy - d + k, strokePaint);
+        // Bottom-left
+        canvas.drawLine(cx - d, cy + d - k, cx - d, cy + d, strokePaint);
+        canvas.drawLine(cx - d, cy + d, cx - d + k, cy + d, strokePaint);
+        // Bottom-right
+        canvas.drawLine(cx + d - k, cy + d, cx + d, cy + d, strokePaint);
+        canvas.drawLine(cx + d, cy + d, cx + d, cy + d - k, strokePaint);
+    }
+
+    private void drawExitFullscreen(Canvas canvas, float cx, float cy, float u) {
+        float d = u * 0.30f;
+        float o = u * 0.74f;
+        // Top-left inward
+        canvas.drawLine(cx - o, cy - d, cx - d, cy - d, strokePaint);
+        canvas.drawLine(cx - d, cy - d, cx - d, cy - o, strokePaint);
+        // Top-right inward
+        canvas.drawLine(cx + o, cy - d, cx + d, cy - d, strokePaint);
+        canvas.drawLine(cx + d, cy - d, cx + d, cy - o, strokePaint);
+        // Bottom-left inward
+        canvas.drawLine(cx - o, cy + d, cx - d, cy + d, strokePaint);
+        canvas.drawLine(cx - d, cy + d, cx - d, cy + o, strokePaint);
+        // Bottom-right inward
+        canvas.drawLine(cx + o, cy + d, cx + d, cy + d, strokePaint);
+        canvas.drawLine(cx + d, cy + d, cx + d, cy + o, strokePaint);
     }
 
     private float dp(float value) {

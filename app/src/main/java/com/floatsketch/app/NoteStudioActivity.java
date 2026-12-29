@@ -29,6 +29,8 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -173,18 +175,16 @@ public class NoteStudioActivity extends Activity {
     private float pendingTextX;
     private float pendingTextY;
 
-    // Toolbar icons
-    private IconGlyphView penBtn;
-    private IconGlyphView inkToTextBtn;
-    private IconGlyphView hlBtn;
-    private IconGlyphView lassoBtn;
-    private IconGlyphView textBtn;
-    private IconGlyphView stickerBtn;
-    private IconGlyphView handBtn;
-    private IconGlyphView eraserBtn;
-    private IconGlyphView undoBtn;
-    private IconGlyphView redoBtn;
-    private View colorDot;
+    private View topBarView;
+    private View modeAndPageBarView;
+    private View exitFullscreenPill;
+    private boolean fullscreenEnabled = false;
+    private StudioToolbarView studioToolbar;
+    private PenStudioPopover penStudioPopover;
+    private TextView ocrPlaceBtn;
+    private TextView ocrAppendBtn;
+    private TextView ocrReplaceBtn;
+    private FrameLayout stageHostRef;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -214,6 +214,15 @@ public class NoteStudioActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (sketchView != null) sketchView.resumeAnimations();
+        if (fullscreenEnabled) applySystemBarsForFullscreen(true);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && fullscreenEnabled) {
+            applySystemBarsForFullscreen(true);
+        }
     }
 
     @Override
@@ -371,8 +380,10 @@ public class NoteStudioActivity extends Activity {
             return insets;
         });
 
-        column.addView(buildTopBar(), matchWrap());
-        column.addView(buildModeAndPageBar(), matchWrap());
+        topBarView = buildTopBar();
+        column.addView(topBarView, matchWrap());
+        modeAndPageBarView = buildModeAndPageBar();
+        column.addView(modeAndPageBarView, matchWrap());
 
         // Main workspace container (supports Draw, Text Page, or Hybrid split)
         workspaceSplit = new LinearLayout(this);
@@ -383,8 +394,14 @@ public class NoteStudioActivity extends Activity {
         sketchView = new SketchView(this);
         sketchView.setBoardMode(BubblePrefs.BoardMode.WARM_PAPER);
         sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
-        sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
-        sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
+        SketchView.PenEngine initPen = SketchView.PenEngine.fromName(prefs.getPenEngineName());
+        SketchView.HighlighterEngine initHl = SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName());
+        sketchView.setPenEngine(initPen);
+        sketchView.setHighlighterEngine(initHl);
+        sketchView.setPenSizeDp(prefs.getPenSizeDp(initPen.name()));
+        sketchView.setPenOpacityPercent(prefs.getPenOpacityPercent(initPen.name()));
+        sketchView.setHighlighterSizeDp(prefs.getHighlighterSizeDp(initHl.name()));
+        sketchView.setHighlighterOpacityPercent(prefs.getHighlighterOpacityPercent(initHl.name()));
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setDefaultTextStyle(
@@ -395,11 +412,15 @@ public class NoteStudioActivity extends Activity {
         sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
         sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
         sketchView.setOnWristRestHeightChangeListener(heightDp -> prefs.setWristRestHeightDp(heightDp));
+        sketchView.setOnWristRestCloseListener(() -> {
+            prefs.setWristRestEnabled(false);
+            if (studioToolbar != null) studioToolbar.setWristRestActive(false);
+            Toast.makeText(this, "Wrist Rest OFF", Toast.LENGTH_SHORT).show();
+        });
         sketchView.setPageGuideMode(prefs.getPageGuideMode());
         sketchView.setLowPowerMode(prefs.isLowPowerReading());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
-            if (undoBtn != null) { undoBtn.setEnabled(canUndo); undoBtn.setAlpha(canUndo ? 1f : 0.35f); }
-            if (redoBtn != null) { redoBtn.setEnabled(canRedo); redoBtn.setAlpha(canRedo ? 1f : 0.35f); }
+            if (studioToolbar != null) studioToolbar.setHistoryState(canUndo, canRedo);
         });
         sketchView.setOnTransformChangeListener((zoomPercent, modified) -> {
             if (zoomPill != null) {
@@ -457,7 +478,7 @@ public class NoteStudioActivity extends Activity {
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.END);
-        cp.setMargins(0, 0, dp(14), dp(14));
+        cp.setMargins(0, 0, dp(16), dp(82));
         canvasStage.addView(convertNowPill, cp);
 
         // Full-page editable text document layer
@@ -472,7 +493,7 @@ public class NoteStudioActivity extends Activity {
         documentInput.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        documentInput.setPadding(dp(20), dp(16), dp(20), dp(24));
+        documentInput.setPadding(dp(20), dp(16), dp(20), dp(92));
         documentInput.setLineSpacing(dp(4), 1.18f);
         documentInput.addTextChangedListener(new TextWatcher() {
             @Override
@@ -499,6 +520,7 @@ public class NoteStudioActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         FrameLayout stageHost = new FrameLayout(this);
+        stageHostRef = stageHost;
         stageHost.addView(workspaceSplit, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -514,7 +536,32 @@ public class NoteStudioActivity extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
 
-        // Popovers floating cleanly above bottom toolbar (strictly elevated >= 24dp)
+        // Popovers floating cleanly above the Studio Pill (strictly elevated >= 28dp)
+        penStudioPopover = new PenStudioPopover(this, palette, prefs, new PenStudioPopover.OnStyleChangedListener() {
+            @Override
+            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct) {
+                sketchView.setPenEngine(engine);
+                sketchView.setPenSizeDp(sizeDp);
+                sketchView.setPenOpacityPercent(opacityPct);
+                refreshToolbarState();
+            }
+
+            @Override
+            public void onHighlighterChanged(SketchView.HighlighterEngine engine, float sizeDp, int opacityPct) {
+                sketchView.setHighlighterEngine(engine);
+                sketchView.setHighlighterSizeDp(sizeDp);
+                sketchView.setHighlighterOpacityPercent(opacityPct);
+                refreshToolbarState();
+            }
+        });
+        penStudioPopover.setVisibility(View.GONE);
+        FrameLayout.LayoutParams pspLp = new FrameLayout.LayoutParams(
+                Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        pspLp.setMargins(dp(16), dp(12), dp(16), dp(82));
+        stageHost.addView(penStudioPopover, pspLp);
+
         penMenu = buildPenEngineMenu();
         penMenu.setVisibility(View.GONE);
         stageHost.addView(penMenu, bottomPopoverLp());
@@ -540,6 +587,9 @@ public class NoteStudioActivity extends Activity {
                 sketchView.recolorSelection(col);
             } else {
                 sketchView.setInkColor(col);
+            }
+            if (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE) {
+                penStudioPopover.updateInkColor(col);
             }
             updateColorDot();
         });
@@ -572,7 +622,7 @@ public class NoteStudioActivity extends Activity {
         FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        sdLp.setMargins(dp(10), 0, dp(10), dp(8));
+        sdLp.setMargins(dp(14), 0, dp(14), dp(82));
         stageHost.addView(stickerDrawer, sdLp);
 
         ocrBar = buildOcrResultBar();
@@ -580,8 +630,8 @@ public class NoteStudioActivity extends Activity {
         ocrBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams ocrLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        ocrLp.setMargins(dp(14), dp(12), dp(14), 0);
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        ocrLp.setMargins(dp(16), 0, dp(16), dp(82));
         stageHost.addView(ocrBar, ocrLp);
 
         textPromptBar = buildTextPromptBar();
@@ -592,6 +642,14 @@ public class NoteStudioActivity extends Activity {
         tpLp.setMargins(dp(20), 0, dp(20), 0);
         stageHost.addView(textPromptBar, tpLp);
 
+        // Movable, snap-to-edge Floating Studio Pill Toolbar
+        studioToolbar = buildFloatingStudioPill();
+        stageHost.addView(studioToolbar, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        studioToolbar.applyParentGravityAndMargins(false);
+        positionPopoversForEdge(studioToolbar.getCurrentEdge());
+
         column.addView(stageHost, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -600,10 +658,20 @@ public class NoteStudioActivity extends Activity {
         formattingBar.setVisibility(View.GONE);
         column.addView(formattingBar, matchWrap());
 
-        View bottomDock = buildBottomToolDock();
-        bottomDock.setElevation(dp(26));
-        column.addView(bottomDock, matchWrap());
         root.addView(column);
+
+        // Subtle semi-transparent Exit Full-Screen pill (alpha 0.65)
+        IconGlyphView exitFsBtn = makeIcon(IconGlyphView.Glyph.EXIT_FULLSCREEN, "Exit Full-Screen", 38);
+        exitFsBtn.setAlpha(0.65f);
+        exitFsBtn.setBackground(makeRounded(palette.dockBg, dp(999), palette.dockBorder, dp(1)));
+        exitFsBtn.setElevation(dp(30));
+        exitFsBtn.setVisibility(View.GONE);
+        exitFsBtn.setOnClickListener(v -> setFullscreen(false));
+        exitFullscreenPill = exitFsBtn;
+        FrameLayout.LayoutParams efsLp = new FrameLayout.LayoutParams(
+                dp(38), dp(38), Gravity.TOP | Gravity.END);
+        efsLp.setMargins(0, dp(14), dp(14), 0);
+        root.addView(exitFullscreenPill, efsLp);
 
         // Full-screen visual Page Sorter Grid modal
         pageGridOverlay = buildPageGridOverlay();
@@ -669,7 +737,11 @@ public class NoteStudioActivity extends Activity {
         savedStatusPill.setTextColor(palette.readyColor);
         savedStatusPill.setBackground(makeRounded(palette.readyBg, dp(999), 0, 0));
         savedStatusPill.setPadding(dp(8), dp(3), dp(8), dp(3));
-        bar.addView(savedStatusPill);
+        bar.addView(savedStatusPill, gap(4));
+
+        IconGlyphView fsBtn = makeIcon(IconGlyphView.Glyph.FULLSCREEN, "Full-Screen", 34);
+        fsBtn.setOnClickListener(v -> setFullscreen(true));
+        bar.addView(fsBtn);
         return bar;
     }
 
@@ -912,147 +984,200 @@ public class NoteStudioActivity extends Activity {
         dialog.show();
     }
 
-    private View buildBottomToolDock() {
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setBackgroundColor(palette.card);
-        scroll.setHorizontalScrollBarEnabled(false);
+    private StudioToolbarView buildFloatingStudioPill() {
+        StudioToolbarView pill = new StudioToolbarView(this, palette, prefs, new StudioToolbarView.OnActionListener() {
+            @Override
+            public void onPenClicked(View anchor, boolean wasActive) {
+                if (wasActive) {
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                    togglePopover(penStudioPopover);
+                } else {
+                    closePopovers();
+                    if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+                    sketchView.setTool(SketchView.Tool.PEN);
+                    refreshToolbarState();
+                }
+            }
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(7), dp(10), dp(8));
+            @Override
+            public void onHighlighterClicked(View anchor, boolean wasActive) {
+                if (wasActive) {
+                    penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
+                    togglePopover(penStudioPopover);
+                } else {
+                    closePopovers();
+                    if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+                    sketchView.setTool(SketchView.Tool.HIGHLIGHTER);
+                    refreshToolbarState();
+                }
+            }
 
-        penBtn = makeIcon(IconGlyphView.Glyph.PEN, "Pen engines", 36);
-        penBtn.setOnClickListener(v -> {
-            if (sketchView.getTool() == SketchView.Tool.PEN) {
-                togglePopover(penMenu);
-            } else {
+            @Override
+            public void onWriteTextClicked(View anchor) {
+                if (sketchView.getTool() == SketchView.Tool.INK_TO_TEXT) {
+                    togglePopover(inkToTextMenu);
+                } else {
+                    activateInkToTextMode();
+                }
+            }
+
+            @Override
+            public void onEraserClicked(View anchor, boolean wasActive) {
+                if (wasActive) {
+                    togglePopover(eraserMenu);
+                } else {
+                    closePopovers();
+                    sketchView.setTool(SketchView.Tool.ERASER);
+                    refreshToolbarState();
+                }
+            }
+
+            @Override
+            public void onLassoClicked() {
                 closePopovers();
                 if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
-                sketchView.setTool(SketchView.Tool.PEN);
+                sketchView.setTool(SketchView.Tool.LASSO);
                 refreshToolbarState();
             }
-        });
-        row.addView(penBtn, gap(3));
 
-        inkToTextBtn = makeIcon(IconGlyphView.Glyph.WRITE_TEXT, "Active Ink-to-Text mode (A✎)", 36);
-        inkToTextBtn.setOnClickListener(v -> {
-            if (sketchView.getTool() == SketchView.Tool.INK_TO_TEXT) {
-                togglePopover(inkToTextMenu);
-            } else {
-                activateInkToTextMode();
+            @Override
+            public void onColorSwatchClicked(View anchor) {
+                colorStudioRecolorsSelection = false;
+                togglePopover(colorStudio);
             }
-        });
-        inkToTextBtn.setOnLongClickListener(v -> {
-            togglePopover(inkToTextMenu);
-            return true;
-        });
-        row.addView(inkToTextBtn, gap(3));
 
-        hlBtn = makeIcon(IconGlyphView.Glyph.HIGHLIGHTER, "Highlighter engines", 36);
-        hlBtn.setOnClickListener(v -> {
-            if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
-                togglePopover(hlMenu);
-            } else {
+            @Override
+            public void onSizeDotClicked(View anchor) {
+                if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
+                    penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
+                } else {
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                }
+                togglePopover(penStudioPopover);
+            }
+
+            @Override
+            public void onTextClicked() {
                 closePopovers();
                 if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
-                sketchView.setTool(SketchView.Tool.HIGHLIGHTER);
+                sketchView.setTool(SketchView.Tool.TEXT);
                 refreshToolbarState();
             }
-        });
-        row.addView(hlBtn, gap(3));
 
-        lassoBtn = makeIcon(IconGlyphView.Glyph.LASSO, "Lasso select & resize", 34);
-        lassoBtn.setOnClickListener(v -> {
-            closePopovers();
-            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
-            sketchView.setTool(SketchView.Tool.LASSO);
-            refreshToolbarState();
-        });
-        row.addView(lassoBtn, gap(3));
+            @Override
+            public void onStickerClicked() {
+                if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+                stickerDrawer.refresh();
+                togglePopover(stickerDrawer);
+            }
 
-        textBtn = makeIcon(IconGlyphView.Glyph.TEXT, "Canvas text label", 34);
-        textBtn.setOnClickListener(v -> {
-            closePopovers();
-            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
-            sketchView.setTool(SketchView.Tool.TEXT);
-            refreshToolbarState();
-        });
-        row.addView(textBtn, gap(3));
-
-        stickerBtn = makeIcon(IconGlyphView.Glyph.STICKER, "Stickers & GIFs", 34);
-        stickerBtn.setOnClickListener(v -> {
-            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
-            stickerDrawer.refresh();
-            togglePopover(stickerDrawer);
-        });
-        row.addView(stickerBtn, gap(3));
-
-        handBtn = makeIcon(IconGlyphView.Glyph.HAND, "Pan canvas", 34);
-        handBtn.setOnClickListener(v -> {
-            closePopovers();
-            sketchView.setTool(SketchView.Tool.HAND);
-            refreshToolbarState();
-        });
-        row.addView(handBtn, gap(3));
-
-        eraserBtn = makeIcon(IconGlyphView.Glyph.ERASER, "Eraser (tap again for size/mode)", 34);
-        eraserBtn.setOnClickListener(v -> {
-            if (sketchView.getTool() == SketchView.Tool.ERASER) {
-                togglePopover(eraserMenu);
-            } else {
+            @Override
+            public void onHandClicked() {
                 closePopovers();
-                sketchView.setTool(SketchView.Tool.ERASER);
+                sketchView.setTool(SketchView.Tool.HAND);
                 refreshToolbarState();
             }
+
+            @Override
+            public void onWristRestClicked() {
+                toggleWristRest();
+            }
+
+            @Override
+            public void onMoreClicked(View anchor) {
+                rebuildBoardsMenuContent();
+                togglePopover(boardsMenu);
+            }
+
+            @Override
+            public void onUndoClicked() {
+                sketchView.undo();
+            }
+
+            @Override
+            public void onRedoClicked() {
+                sketchView.redo();
+            }
+
+            @Override
+            public void onEdgeChanged(BubblePrefs.DockEdge newEdge) {
+                positionPopoversForEdge(newEdge);
+            }
+
+            @Override
+            public void onCollapsedChanged(boolean collapsed) {
+                if (collapsed) closePopovers();
+            }
         });
-        eraserBtn.setOnLongClickListener(v -> {
-            sketchView.setTool(SketchView.Tool.ERASER);
-            refreshToolbarState();
-            togglePopover(eraserMenu);
-            return true;
-        });
-        row.addView(eraserBtn, gap(4));
+        pill.setWristRestActive(prefs.isWristRestEnabled());
+        pill.setOptionalVisibility(prefs.isShowLassoTool(), prefs.isShowStickerTool(), prefs.isShowWriteTextTool());
+        return pill;
+    }
 
-        FrameLayout colorWrap = new FrameLayout(this);
-        colorWrap.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
-        colorDot = new View(this);
-        colorWrap.addView(colorDot, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        colorWrap.setOnClickListener(v -> {
-            colorStudioRecolorsSelection = false;
-            togglePopover(colorStudio);
-        });
-        row.addView(colorWrap, gap(4));
+    private void positionPopoversForEdge(BubblePrefs.DockEdge edge) {
+        if (stageHostRef == null) return;
+        int bottomM = (edge == BubblePrefs.DockEdge.BOTTOM) ? dp(82) : dp(16);
+        int topM = (edge == BubblePrefs.DockEdge.TOP) ? dp(126) : dp(16);
+        int grav = (edge == BubblePrefs.DockEdge.TOP)
+                ? (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
+                : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        View[] pops = new View[] { penStudioPopover, penMenu, hlMenu, inkToTextMenu, eraserMenu, boardsMenu, colorStudio, ocrBar };
+        for (View p : pops) {
+            if (p != null && p.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) p.getLayoutParams();
+                lp.gravity = grav;
+                lp.topMargin = topM;
+                lp.bottomMargin = bottomM;
+                p.setLayoutParams(lp);
+            }
+        }
+    }
 
-        IconGlyphView boardsBtn = makeIcon(IconGlyphView.Glyph.BOARDS, "Board, templates & Wrist Rest", 34);
-        boardsBtn.setOnClickListener(v -> {
-            rebuildBoardsMenuContent();
-            togglePopover(boardsMenu);
-        });
-        row.addView(boardsBtn, gap(4));
+    private void toggleWristRest() {
+        boolean next = !sketchView.isWristRestEnabled();
+        prefs.setWristRestEnabled(next);
+        sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+        sketchView.setWristRestEnabled(next);
+        if (studioToolbar != null) studioToolbar.setWristRestActive(next);
+        Toast.makeText(this, next
+                ? "Wrist Rest ON — drag bar to resize"
+                : "Wrist Rest OFF", Toast.LENGTH_SHORT).show();
+    }
 
-        undoBtn = makeIcon(IconGlyphView.Glyph.UNDO, "Undo", 32);
-        undoBtn.setOnClickListener(v -> sketchView.undo());
-        row.addView(undoBtn, gap(2));
+    private void setFullscreen(boolean enabled) {
+        fullscreenEnabled = enabled;
+        if (topBarView != null) topBarView.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        if (modeAndPageBarView != null) modeAndPageBarView.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        if (exitFullscreenPill != null) exitFullscreenPill.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        applySystemBarsForFullscreen(enabled);
+    }
 
-        redoBtn = makeIcon(IconGlyphView.Glyph.REDO, "Redo", 32);
-        redoBtn.setOnClickListener(v -> sketchView.redo());
-        row.addView(redoBtn, gap(2));
-
-        IconGlyphView saveBtn = makeIcon(IconGlyphView.Glyph.SAVE, "Save page to Gallery", 34);
-        saveBtn.setOnClickListener(v -> exportPage(ScreenCaptureService.ExportAction.SAVE));
-        row.addView(saveBtn, gap(2));
-
-        IconGlyphView pdfExportBtn = makeIcon(IconGlyphView.Glyph.EXPORT_PDF, "Export print-ready PDF", 34);
-        pdfExportBtn.setOnClickListener(v -> exportPrintReadyPdf());
-        row.addView(pdfExportBtn, gap(2));
-
-        IconGlyphView shareBtn = makeIcon(IconGlyphView.Glyph.SHARE, "Share page PNG", 34);
-        shareBtn.setOnClickListener(v -> exportPage(ScreenCaptureService.ExportAction.SHARE));
-        row.addView(shareBtn, gap(0));
-
-        scroll.addView(row);
-        return scroll;
+    @SuppressWarnings("deprecation")
+    private void applySystemBarsForFullscreen(boolean hide) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl != null) {
+                ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (hide) {
+                    ctrl.hide(WindowInsets.Type.systemBars());
+                } else {
+                    ctrl.show(WindowInsets.Type.systemBars());
+                }
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            if (hide) {
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            } else {
+                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            }
+        }
     }
 
     // ==================== ACTIVE INK-TO-TEXT MODE ====================
@@ -1152,13 +1277,24 @@ public class NoteStudioActivity extends Activity {
                             if (isFinishing() || isDestroyed()) return;
                             refreshPackStatusUi();
                             if (DOC_DRAW.equals(currentDocMode)) {
-                                setDocMode(DOC_HYBRID);
+                                // Stay 100% in Draw mode: offer Place on Page / Copy / Dismiss
+                                lastOcrText = recognizedText;
+                                ocrTextView.setText(recognizedText);
+                                if (ocrAppendBtn != null) ocrAppendBtn.setVisibility(View.GONE);
+                                if (ocrReplaceBtn != null) ocrReplaceBtn.setVisibility(View.GONE);
+                                if (ocrPlaceBtn != null) {
+                                    ocrPlaceBtn.setVisibility(View.VISIBLE);
+                                    ocrPlaceBtn.setTextColor(palette.activePillText);
+                                    ocrPlaceBtn.setBackground(makeRounded(palette.activePillBg, dp(999), 0, 0));
+                                }
+                                ocrBar.setVisibility(View.VISIBLE);
+                            } else {
+                                appendTextToDocument(recognizedText, false);
+                                if (sketchView != null) {
+                                    sketchView.clearInkBuffer();
+                                }
+                                scheduleAutoSave();
                             }
-                            appendTextToDocument(recognizedText, false);
-                            if (sketchView != null) {
-                                sketchView.clearInkBuffer();
-                            }
-                            scheduleAutoSave();
                         });
                     }
 
@@ -1199,6 +1335,8 @@ public class NoteStudioActivity extends Activity {
                             refreshPackStatusUi();
                             lastOcrText = recognizedText;
                             ocrTextView.setText(recognizedText);
+                            if (ocrAppendBtn != null) ocrAppendBtn.setVisibility(View.VISIBLE);
+                            if (ocrReplaceBtn != null) ocrReplaceBtn.setVisibility(View.VISIBLE);
                             ocrBar.setVisibility(View.VISIBLE);
                         });
                     }
@@ -1784,15 +1922,10 @@ public class NoteStudioActivity extends Activity {
             });
             patRow.addView(tv, menuItemLp());
         }
-        TextView wr = makeMenuPill(prefs.isWristRestEnabled() ? "Wrist Rest: On" : "Wrist Rest: Off",
-                prefs.isWristRestEnabled());
+        TextView wr = makeMenuPill(sketchView.isWristRestEnabled() ? "Wrist Rest: On" : "Wrist Rest: Off",
+                sketchView.isWristRestEnabled());
         wr.setOnClickListener(v -> {
-            boolean next = !prefs.isWristRestEnabled();
-            prefs.setWristRestEnabled(next);
-            if (sketchView != null) {
-                sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
-                sketchView.setWristRestEnabled(next);
-            }
+            toggleWristRest();
             closePopovers();
         });
         patRow.addView(wr, menuItemLp());
@@ -1823,6 +1956,46 @@ public class NoteStudioActivity extends Activity {
             guideRow.addView(pill, menuItemLp());
         }
         boardsMenu.addView(guideRow, gLp);
+
+        // Quick actions row (Full-Screen, Save PNG, Export PDF, Share PNG)
+        HorizontalScrollView actScroll = new HorizontalScrollView(this);
+        actScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        aLp.topMargin = dp(8);
+
+        TextView fsPill = makeMenuPill(fullscreenEnabled ? "Exit Full-Screen" : "Full-Screen", fullscreenEnabled);
+        fsPill.setOnClickListener(v -> {
+            closePopovers();
+            setFullscreen(!fullscreenEnabled);
+        });
+        actRow.addView(fsPill, menuItemLp());
+
+        TextView savePill = makeMenuPill("Save PNG", false);
+        savePill.setOnClickListener(v -> {
+            closePopovers();
+            exportPage(ScreenCaptureService.ExportAction.SAVE);
+        });
+        actRow.addView(savePill, menuItemLp());
+
+        TextView pdfPill = makeMenuPill("Export PDF", false);
+        pdfPill.setOnClickListener(v -> {
+            closePopovers();
+            exportPrintReadyPdf();
+        });
+        actRow.addView(pdfPill, menuItemLp());
+
+        TextView sharePill = makeMenuPill("Share PNG", false);
+        sharePill.setOnClickListener(v -> {
+            closePopovers();
+            exportPage(ScreenCaptureService.ExportAction.SHARE);
+        });
+        actRow.addView(sharePill);
+
+        actScroll.addView(actRow);
+        boardsMenu.addView(actScroll, aLp);
     }
 
     private LinearLayout buildOcrResultBar() {
@@ -1847,9 +2020,17 @@ public class NoteStudioActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = dp(10);
 
-        TextView dismiss = makeMenuPill("Dismiss", false);
-        dismiss.setOnClickListener(v -> ocrBar.setVisibility(View.GONE));
-        row.addView(dismiss, menuItemLp());
+        ocrPlaceBtn = makeMenuPill("Place on Page", true);
+        ocrPlaceBtn.setOnClickListener(v -> {
+            if (!lastOcrText.isEmpty()) {
+                if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+                sketchView.placeTextAtLastInkBounds(lastOcrText);
+                sketchView.clearInkBuffer();
+                scheduleAutoSave();
+            }
+            ocrBar.setVisibility(View.GONE);
+        });
+        row.addView(ocrPlaceBtn, menuItemLp());
 
         TextView copy = makeMenuPill("Copy", false);
         copy.setOnClickListener(v -> {
@@ -1862,32 +2043,28 @@ public class NoteStudioActivity extends Activity {
         });
         row.addView(copy, menuItemLp());
 
-        TextView placeCanvas = makeMenuPill("Place on Page", false);
-        placeCanvas.setOnClickListener(v -> {
-            if (!lastOcrText.isEmpty()) {
-                if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
-                sketchView.placeTextAtLastInkBounds(lastOcrText);
-            }
+        TextView dismiss = makeMenuPill("Dismiss", false);
+        dismiss.setOnClickListener(v -> {
             ocrBar.setVisibility(View.GONE);
         });
-        row.addView(placeCanvas, menuItemLp());
+        row.addView(dismiss, menuItemLp());
 
-        TextView toDoc = makeMenuPill("Append to Text", false);
-        toDoc.setOnClickListener(v -> {
+        ocrAppendBtn = makeMenuPill("Append to Text", false);
+        ocrAppendBtn.setOnClickListener(v -> {
             appendTextToDocument(lastOcrText, true);
             if (currentDocMode.equals(DOC_DRAW)) setDocMode(DOC_HYBRID);
             ocrBar.setVisibility(View.GONE);
         });
-        row.addView(toDoc, menuItemLp());
+        row.addView(ocrAppendBtn, menuItemLp());
 
-        TextView replace = makeMenuPill("Replace Strokes", true);
-        replace.setOnClickListener(v -> {
+        ocrReplaceBtn = makeMenuPill("Replace Strokes", false);
+        ocrReplaceBtn.setOnClickListener(v -> {
             appendTextToDocument(lastOcrText, true);
             sketchView.removeAllPenStrokes();
             if (currentDocMode.equals(DOC_DRAW)) setDocMode(DOC_HYBRID);
             ocrBar.setVisibility(View.GONE);
         });
-        row.addView(replace);
+        row.addView(ocrReplaceBtn);
 
         actScroll.addView(row);
         bar.addView(actScroll, rlp);
@@ -2449,6 +2626,7 @@ public class NoteStudioActivity extends Activity {
     }
 
     private void closePopovers() {
+        if (penStudioPopover != null) penStudioPopover.setVisibility(View.GONE);
         penMenu.setVisibility(View.GONE);
         hlMenu.setVisibility(View.GONE);
         inkToTextMenu.setVisibility(View.GONE);
@@ -2459,7 +2637,8 @@ public class NoteStudioActivity extends Activity {
     }
 
     private boolean isAnyPopoverOpen() {
-        return penMenu.getVisibility() == View.VISIBLE
+        return (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE)
+                || penMenu.getVisibility() == View.VISIBLE
                 || hlMenu.getVisibility() == View.VISIBLE
                 || inkToTextMenu.getVisibility() == View.VISIBLE
                 || (eraserMenu != null && eraserMenu.getVisibility() == View.VISIBLE)
@@ -2469,30 +2648,21 @@ public class NoteStudioActivity extends Activity {
     }
 
     private void refreshToolbarState() {
-        SketchView.Tool t = sketchView.getTool();
-        penBtn.setActive(t == SketchView.Tool.PEN);
-        inkToTextBtn.setVisibility(prefs.isShowWriteTextTool() ? View.VISIBLE : View.GONE);
-        inkToTextBtn.setActive(t == SketchView.Tool.INK_TO_TEXT);
-        hlBtn.setActive(t == SketchView.Tool.HIGHLIGHTER);
-        if (lassoBtn != null) {
-            lassoBtn.setVisibility(prefs.isShowLassoTool() ? View.VISIBLE : View.GONE);
-            lassoBtn.setActive(t == SketchView.Tool.LASSO);
+        if (studioToolbar != null) {
+            studioToolbar.setOptionalVisibility(
+                    prefs.isShowLassoTool(), prefs.isShowStickerTool(), prefs.isShowWriteTextTool());
+            studioToolbar.refreshToolState(sketchView.getTool());
+            studioToolbar.setWristRestActive(sketchView.isWristRestEnabled());
         }
-        if (stickerBtn != null) {
-            stickerBtn.setVisibility(prefs.isShowStickerTool() ? View.VISIBLE : View.GONE);
-        }
-        textBtn.setActive(t == SketchView.Tool.TEXT);
-        handBtn.setActive(t == SketchView.Tool.HAND);
-        eraserBtn.setActive(t == SketchView.Tool.ERASER);
         updateColorDot();
     }
 
     private void updateColorDot() {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setShape(GradientDrawable.OVAL);
-        gd.setColor(sketchView.getCurrentInkColor());
-        gd.setStroke(dp(1), palette.border);
-        colorDot.setBackground(gd);
+        if (studioToolbar != null) {
+            boolean isHl = (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER);
+            float sz = isHl ? sketchView.getHighlighterSizeDp() : sketchView.getPenSizeDp();
+            studioToolbar.updateColorAndSize(sketchView.getCurrentInkColor(), sz, isHl);
+        }
     }
 
     private TextView makeSegChip(String label, Runnable onClick) {
@@ -2548,7 +2718,7 @@ public class NoteStudioActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        lp.bottomMargin = dp(10);
+        lp.bottomMargin = dp(82);
         return lp;
     }
 

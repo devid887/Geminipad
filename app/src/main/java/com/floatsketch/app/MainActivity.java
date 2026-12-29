@@ -409,7 +409,7 @@ public class MainActivity extends Activity {
         );
         outer.addView(content, contentLp);
 
-        content.addView(buildHeader("Studio", "5.1.1", true), matchWrap());
+        content.addView(buildHeader("Studio", "5.1.2", true), matchWrap());
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Floating overlay, Quick-Draw tile & bubble designer");
@@ -1154,7 +1154,7 @@ public class MainActivity extends Activity {
         LinearLayout card = makeCard();
         card.addView(makeSectionHeader("About FloatSketch"));
         TextView info = new TextView(this);
-        info.setText("Version 5.1.1 (build 12) · by DEV STUDIO\nLocal-first editorial Notes, PDF Annotator & Floating Sketch Studio.");
+        info.setText("Version 5.1.2 (build 13) · by DEV STUDIO\nLocal-first editorial Notes, PDF Annotator & Floating Sketch Studio.");
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         info.setTextColor(palette.textSecondary);
         LinearLayout.LayoutParams ilp = matchWrap();

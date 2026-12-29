@@ -184,6 +184,10 @@ public class SketchView extends View {
         void onWristRestHeightChanged(int heightDp);
     }
 
+    public interface OnWristRestCloseListener {
+        void onWristRestClosed();
+    }
+
     public static final float MIN_ZOOM = 0.20f;
     public static final float MAX_ZOOM = 5.0f;
     private static final float AUTO_FIT_MAX_ZOOM = 2.5f;
@@ -422,6 +426,8 @@ public class SketchView extends View {
     private final Paint wristBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint wristPillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint wristTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint wristHatchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF wristCloseRect = new RectF();
     private final PorterDuffXfermode clearXfermode = new PorterDuffXfermode(PorterDuff.Mode.CLEAR);
     private final Map<Integer, BitmapShader> graphiteShaders = new HashMap<>();
     private Bitmap graphiteMaskBitmap;
@@ -490,6 +496,10 @@ public class SketchView extends View {
     private float eraserSizeDp = BubblePrefs.DEFAULT_ERASER_DP;
     private int currentInkColor = ThemePalette.ESPRESSO;
     private int thicknessIndex = 1;
+    private float penSizeDp = BubblePrefs.DEFAULT_PEN_DP;
+    private int penOpacityPercent = 100;
+    private float highlighterSizeDp = BubblePrefs.DEFAULT_HL_DP;
+    private int highlighterOpacityPercent = 38;
     private boolean palmGuardEnabled = false;
 
     // Built-in Wrist Rest zone (rendered directly inside SketchView below all toolbars)
@@ -499,6 +509,7 @@ public class SketchView extends View {
     private float wristResizeStartY = 0f;
     private float wristResizeStartHeight = 0f;
     private OnWristRestHeightChangeListener wristRestHeightChangeListener;
+    private OnWristRestCloseListener wristRestCloseListener;
     private final Set<Integer> ignoredPalmPointerIds = new HashSet<>();
 
     // Default TextBlock typography
@@ -659,6 +670,10 @@ public class SketchView extends View {
         wristTextPaint.setTextAlign(Paint.Align.CENTER);
         wristTextPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
 
+        wristHatchPaint.setStyle(Paint.Style.STROKE);
+        wristHatchPaint.setStrokeWidth(dp(1f));
+        wristHatchPaint.setColor(0x18765A40);
+
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
@@ -682,6 +697,15 @@ public class SketchView extends View {
                 return true;
             }
         });
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (h > 0) {
+            float maxPx = Math.max(wristMinHeightPx, h * 0.55f);
+            wristRestHeightPx = clamp(wristRestHeightPx, wristMinHeightPx, maxPx);
+        }
     }
 
     // ==================== CONFIGURATION & LISTENERS ====================
@@ -818,6 +842,7 @@ public class SketchView extends View {
 
     public void setWristRestEnabled(boolean enabled) {
         this.wristRestEnabled = enabled;
+        if (!enabled) wristCloseRect.setEmpty();
         ignoredPalmPointerIds.clear();
         wristResizePointerId = MotionEvent.INVALID_POINTER_ID;
         if (touchState == TOUCH_WRIST_RESIZE) touchState = TOUCH_IDLE;
@@ -841,6 +866,10 @@ public class SketchView extends View {
 
     public void setOnWristRestHeightChangeListener(OnWristRestHeightChangeListener listener) {
         this.wristRestHeightChangeListener = listener;
+    }
+
+    public void setOnWristRestCloseListener(OnWristRestCloseListener listener) {
+        this.wristRestCloseListener = listener;
     }
 
     private float getEffectiveWristHeightPx() {
@@ -980,10 +1009,50 @@ public class SketchView extends View {
     public int getCurrentInkColor() { return currentInkColor; }
     public void setThicknessIndex(int index) {
         this.thicknessIndex = Math.max(0, Math.min(THICKNESS_VALUES.length - 1, index));
+        float[] penPresets = new float[] { 2.0f, 4.0f, 8.0f, 16.0f };
+        float[] hlPresets = new float[] { 10f, 18f, 28f, 42f };
+        this.penSizeDp = penPresets[this.thicknessIndex];
+        this.highlighterSizeDp = hlPresets[this.thicknessIndex];
     }
     public int getThicknessIndex() { return thicknessIndex; }
-    public float getStrokeWidthPx() { return THICKNESS_VALUES[thicknessIndex]; }
-    public float getHighlighterWidthPx() { return THICKNESS_VALUES[thicknessIndex] * 3.1f; }
+
+    public void setPenSizeDp(float sizeDp) {
+        this.penSizeDp = clamp(sizeDp, BubblePrefs.MIN_PEN_DP, BubblePrefs.MAX_PEN_DP);
+        invalidate();
+    }
+    public float getPenSizeDp() { return penSizeDp; }
+
+    public void setPenOpacityPercent(int pct) {
+        this.penOpacityPercent = Math.max(BubblePrefs.MIN_STROKE_OPACITY, Math.min(BubblePrefs.MAX_STROKE_OPACITY, pct));
+        invalidate();
+    }
+    public int getPenOpacityPercent() { return penOpacityPercent; }
+
+    public void setHighlighterSizeDp(float sizeDp) {
+        this.highlighterSizeDp = clamp(sizeDp, BubblePrefs.MIN_HL_DP, BubblePrefs.MAX_HL_DP);
+        invalidate();
+    }
+    public float getHighlighterSizeDp() { return highlighterSizeDp; }
+
+    public void setHighlighterOpacityPercent(int pct) {
+        this.highlighterOpacityPercent = Math.max(BubblePrefs.MIN_STROKE_OPACITY, Math.min(BubblePrefs.MAX_STROKE_OPACITY, pct));
+        invalidate();
+    }
+    public int getHighlighterOpacityPercent() { return highlighterOpacityPercent; }
+
+    private int getEffectivePenColor() {
+        int a = Math.max(12, Math.min(255, Math.round(Color.alpha(currentInkColor) * (penOpacityPercent / 100f))));
+        return Color.argb(a, Color.red(currentInkColor), Color.green(currentInkColor), Color.blue(currentInkColor));
+    }
+
+    private int getEffectiveHighlighterColor() {
+        // Cap at 254 so explicitly chosen 100% opacity isn't mistaken for legacy un-scaled 255 strokes
+        int a = Math.max(12, Math.min(254, Math.round(Color.alpha(currentInkColor) * (highlighterOpacityPercent / 100f))));
+        return Color.argb(a, Color.red(currentInkColor), Color.green(currentInkColor), Color.blue(currentInkColor));
+    }
+
+    public float getStrokeWidthPx() { return dp(penSizeDp); }
+    public float getHighlighterWidthPx() { return dp(highlighterSizeDp); }
     public float getEraserWidthPx() { return dp(eraserSizeDp) / Math.max(0.25f, zoomScale); }
     public float getTextSizeWorldPx() {
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
@@ -2297,29 +2366,54 @@ public class SketchView extends View {
             eraserCursorPaint.setPathEffect(null);
         }
 
-        // Built-in Wrist Rest palm exclusion strip (rendered below all toolbars/docks)
+        // Built-in Wrist Rest palm exclusion strip (rendered in screen space, strictly below all toolbars/docks)
         float wrH = getEffectiveWristHeightPx();
         if (wrH > 0f && getWidth() > 0 && getHeight() > 0) {
             float vw = getWidth();
             float vh = getHeight();
             float top = vh - wrH;
-            wristFillPaint.setColor(boardMode.isLight ? 0xE0E4C7AB : 0xDC2B2014);
-            wristBorderPaint.setColor(boardMode.isLight ? 0xBB765A40 : 0xAAE4C7AB);
+            wristFillPaint.setColor(boardMode.isLight ? 0xD9E4C7AB : 0xD92B2014);
+            wristBorderPaint.setColor(boardMode.isLight ? 0xCC765A40 : 0xCCE4C7AB);
             canvas.drawRect(0f, top, vw, vh, wristFillPaint);
+
+            // Subtle diagonal hatch pattern inside palm zone
+            wristHatchPaint.setColor(boardMode.isLight ? 0x1A765A40 : 0x20E4C7AB);
+            float step = dp(18f);
+            canvas.save();
+            canvas.clipRect(0f, top, vw, vh);
+            for (float hx = -wrH; hx < vw + wrH; hx += step) {
+                canvas.drawLine(hx, vh, hx + wrH, top, wristHatchPaint);
+            }
+            canvas.restore();
+
             canvas.drawLine(0f, top, vw, top, wristBorderPaint);
 
-            float pillW = Math.min(vw - dp(40f), dp(210f));
-            float pillH = dp(22f);
+            float pillW = Math.min(vw - dp(84f), dp(148f));
+            float pillH = dp(24f);
             float pillL = (vw - pillW) * 0.5f;
-            float pillT = top + dp(6f);
+            float pillT = top + dp(8f);
             tempRect.set(pillL, pillT, pillL + pillW, pillT + pillH);
-            wristPillPaint.setColor(boardMode.isLight ? 0xE6342617 : 0xE6E4C7AB);
+            wristPillPaint.setColor(boardMode.isLight ? 0xEE342617 : 0xEEE4C7AB);
             canvas.drawRoundRect(tempRect, pillH * 0.5f, pillH * 0.5f, wristPillPaint);
 
             wristTextPaint.setColor(boardMode.isLight ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
             wristTextPaint.getFontMetrics(fontMetrics);
             float textY = tempRect.centerY() - (fontMetrics.ascent + fontMetrics.descent) * 0.5f;
-            canvas.drawText("Wrist Rest — drag to resize", vw * 0.5f, textY, wristTextPaint);
+            canvas.drawText("\u2261  Wrist Rest", vw * 0.5f, textY, wristTextPaint);
+
+            // One-tap ✕ close button on the right edge
+            float closeSize = dp(28f);
+            float closeR = vw - dp(12f);
+            float closeL = closeR - closeSize;
+            float closeT = top + dp(6f);
+            wristCloseRect.set(closeL - dp(6f), closeT - dp(4f), closeR + dp(6f), closeT + closeSize + dp(4f));
+            tempRect.set(closeL, closeT, closeR, closeT + closeSize);
+            wristPillPaint.setColor(boardMode.isLight ? 0xDD342617 : 0xDDE4C7AB);
+            canvas.drawRoundRect(tempRect, closeSize * 0.5f, closeSize * 0.5f, wristPillPaint);
+            canvas.drawText("\u2715", tempRect.centerX(),
+                    tempRect.centerY() - (fontMetrics.ascent + fontMetrics.descent) * 0.5f, wristTextPaint);
+        } else {
+            wristCloseRect.setEmpty();
         }
     }
 
@@ -2539,7 +2633,7 @@ public class SketchView extends View {
                 avgAlpha = clamp(195f - speed * 52f, 115f, 195f);
             }
             pencilPaint.setShader(getGraphiteShader(color));
-            pencilPaint.setAlpha(Math.round(avgAlpha));
+            pencilPaint.setAlpha(Math.round(avgAlpha * (Color.alpha(color) / 255f)));
             pencilPaint.setStrokeWidth(width * 1.15f);
             canvas.drawPath(path, pencilPaint);
             pencilPaint.setShader(null);
@@ -2660,7 +2754,9 @@ public class SketchView extends View {
     private void drawHighlighterStroke(Canvas canvas, HighlighterEngine engine, int color,
                                        float width, Path path, float sx, float sy,
                                        float ex, float ey, boolean isDot) {
-        int hlColor = scaleColorAlpha(color, DEFAULT_HIGHLIGHTER_ALPHA / 255f);
+        int hlColor = (Color.alpha(color) >= 255)
+                ? scaleColorAlpha(color, DEFAULT_HIGHLIGHTER_ALPHA / 255f)
+                : color;
         if (engine == HighlighterEngine.STRAIGHT_UNDERLINE) {
             drawPaint.setStrokeCap(Paint.Cap.SQUARE);
             drawPaint.setColor(hlColor);
@@ -2714,16 +2810,17 @@ public class SketchView extends View {
     private void drawActiveStroke(Canvas canvas) {
         if (touchState != TOUCH_DRAW || activePointerId == MotionEvent.INVALID_POINTER_ID) return;
         float width = getStrokeWidthPx();
+        int penColor = getEffectivePenColor();
         if (snappedTool == Tool.LINE) {
             drawPaint.setStrokeCap(Paint.Cap.ROUND);
-            drawPaint.setColor(currentInkColor);
+            drawPaint.setColor(penColor);
             drawPaint.setStrokeWidth(width);
             canvas.drawLine(snapStartX, snapStartY, snapEndX, snapEndY, drawPaint);
             return;
         }
         if (snappedTool == Tool.CIRCLE) {
             drawPaint.setStrokeCap(Paint.Cap.ROUND);
-            drawPaint.setColor(currentInkColor);
+            drawPaint.setColor(penColor);
             drawPaint.setStrokeWidth(width);
             tempRect.set(snapStartX, snapStartY, snapEndX, snapEndY);
             canvas.drawOval(tempRect, drawPaint);
@@ -2733,18 +2830,19 @@ public class SketchView extends View {
         switch (currentTool) {
             case PEN:
             case INK_TO_TEXT:
-                drawPenStroke(canvas, penEngine, currentInkColor, width,
+                drawPenStroke(canvas, penEngine, penColor, width,
                         activePath, activePoints, startX, startY, !activeMoved);
                 break;
 
             case HIGHLIGHTER: {
                 float hw = getHighlighterWidthPx();
+                int hlColor = getEffectiveHighlighterColor();
                 if (highlighterEngine == HighlighterEngine.STRAIGHT_UNDERLINE) {
                     float[] snapped = snapOrthogonal(startX, startY, currentX, currentY);
-                    drawHighlighterStroke(canvas, highlighterEngine, currentInkColor, hw,
+                    drawHighlighterStroke(canvas, highlighterEngine, hlColor, hw,
                             null, startX, startY, snapped[0], snapped[1], false);
                 } else {
-                    drawHighlighterStroke(canvas, highlighterEngine, currentInkColor, hw,
+                    drawHighlighterStroke(canvas, highlighterEngine, hlColor, hw,
                             activePath, startX, startY, currentX, currentY, !activeMoved);
                 }
                 break;
@@ -2766,18 +2864,18 @@ public class SketchView extends View {
 
             case LINE:
                 drawPaint.setStrokeCap(Paint.Cap.ROUND);
-                drawPaint.setColor(currentInkColor);
+                drawPaint.setColor(penColor);
                 drawPaint.setStrokeWidth(width);
                 canvas.drawLine(startX, startY, currentX, currentY, drawPaint);
                 break;
 
             case ARROW:
-                drawArrow(canvas, startX, startY, currentX, currentY, currentInkColor, width);
+                drawArrow(canvas, startX, startY, currentX, currentY, penColor, width);
                 break;
 
             case CIRCLE:
                 drawPaint.setStrokeCap(Paint.Cap.ROUND);
-                drawPaint.setColor(currentInkColor);
+                drawPaint.setColor(penColor);
                 drawPaint.setStrokeWidth(width);
                 tempRect.set(Math.min(startX, currentX), Math.min(startY, currentY),
                         Math.max(startX, currentX), Math.max(startY, currentY));
@@ -2786,7 +2884,7 @@ public class SketchView extends View {
 
             case BOX:
                 drawPaint.setStrokeCap(Paint.Cap.ROUND);
-                drawPaint.setColor(currentInkColor);
+                drawPaint.setColor(penColor);
                 drawPaint.setStrokeWidth(width);
                 tempRect.set(Math.min(startX, currentX), Math.min(startY, currentY),
                         Math.max(startX, currentX), Math.max(startY, currentY));
@@ -2895,8 +2993,17 @@ public class SketchView extends View {
                 float sx = event.getX(0);
                 float sy = event.getY(0);
 
-                // 0. Built-in Wrist Rest resize handle & palm absorption zone
+                // 0. Built-in Wrist Rest close button, resize handle & palm absorption zone
                 if (!isLiveMode() && wristRestEnabled) {
+                    if (!wristCloseRect.isEmpty() && wristCloseRect.contains(sx, sy)) {
+                        setWristRestEnabled(false);
+                        if (wristRestCloseListener != null) {
+                            wristRestCloseListener.onWristRestClosed();
+                        }
+                        touchState = TOUCH_IDLE;
+                        activePointerId = MotionEvent.INVALID_POINTER_ID;
+                        return true;
+                    }
                     if (isPointerOnWristHandle(sy)) {
                         wristResizePointerId = actionPid;
                         wristResizeStartY = sy;
@@ -3764,7 +3871,7 @@ public class SketchView extends View {
         handler.removeCallbacks(holdSnapRunnable);
 
         Stroke newStroke = null;
-        int inkColor = currentInkColor;
+        int inkColor = getEffectivePenColor();
 
         if (snappedTool == Tool.LINE || snappedTool == Tool.CIRCLE) {
             newStroke = new Stroke(snappedTool, penEngine, highlighterEngine,
@@ -3773,7 +3880,7 @@ public class SketchView extends View {
         } else if (isStraightHighlighter() && activeMoved) {
             float[] snapped = snapOrthogonal(startX, startY, currentX, currentY);
             newStroke = new Stroke(Tool.HIGHLIGHTER, penEngine, highlighterEngine,
-                    inkColor, getHighlighterWidthPx(), null, null,
+                    getEffectiveHighlighterColor(), getHighlighterWidthPx(), null, null,
                     startX, startY, snapped[0], snapped[1], false, null);
         } else if (isFreehandTool(currentTool)) {
             float width;
@@ -3783,7 +3890,7 @@ public class SketchView extends View {
                 color = 0;
             } else if (currentTool == Tool.HIGHLIGHTER) {
                 width = getHighlighterWidthPx();
-                color = inkColor;
+                color = getEffectiveHighlighterColor();
             } else {
                 width = getStrokeWidthPx();
                 color = inkColor;

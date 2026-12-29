@@ -178,6 +178,7 @@ public class OverlayService extends Service {
     private LinearLayout shapesPopover;
     private LinearLayout boardsPopover;
     private LinearLayout stylePopover;
+    private PenStudioPopover penStudioPopover;
     private ColorStudioView colorStudio;
     private boolean dockAtPrimaryEdge = true; // top (horizontal) or right (vertical)
     private boolean verticalDock = false;
@@ -194,8 +195,10 @@ public class OverlayService extends Service {
     private IconGlyphView textBtn;
     private IconGlyphView handBtn;
     private IconGlyphView eraserBtn;
+    private IconGlyphView wristRestBtn;
     private IconGlyphView boardsBtn;
     private StyleDotView styleDotBtn;
+    private StyleDotView sizeDotBtn;
     private IconGlyphView undoBtn;
     private IconGlyphView redoBtn;
 
@@ -1041,8 +1044,20 @@ public class OverlayService extends Service {
         sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
         sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
         sketchView.setOnWristRestHeightChangeListener(heightDp -> prefs.setWristRestHeightDp(heightDp));
-        sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
-        sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
+        sketchView.setOnWristRestCloseListener(() -> {
+            prefs.setWristRestEnabled(false);
+            if (wristRestBtn != null) wristRestBtn.setActive(false);
+            if (wristRestSwitch != null && wristRestSwitch.isChecked()) wristRestSwitch.setChecked(false);
+            Toast.makeText(OverlayService.this, "Wrist Rest OFF", Toast.LENGTH_SHORT).show();
+        });
+        SketchView.PenEngine initPen = SketchView.PenEngine.fromName(prefs.getPenEngineName());
+        SketchView.HighlighterEngine initHl = SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName());
+        sketchView.setPenEngine(initPen);
+        sketchView.setHighlighterEngine(initHl);
+        sketchView.setPenSizeDp(prefs.getPenSizeDp(initPen.name()));
+        sketchView.setPenOpacityPercent(prefs.getPenOpacityPercent(initPen.name()));
+        sketchView.setHighlighterSizeDp(prefs.getHighlighterSizeDp(initHl.name()));
+        sketchView.setHighlighterOpacityPercent(prefs.getHighlighterOpacityPercent(initHl.name()));
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setDefaultTextStyle(
@@ -1150,6 +1165,25 @@ public class OverlayService extends Service {
         dockContainer.setElevation(dp(26));
 
         dockPill = buildEspressoDock();
+        penStudioPopover = new PenStudioPopover(this, palette, prefs, new PenStudioPopover.OnStyleChangedListener() {
+            @Override
+            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct) {
+                sketchView.setPenEngine(engine);
+                sketchView.setPenSizeDp(sizeDp);
+                sketchView.setPenOpacityPercent(opacityPct);
+                refreshStylePopoverUi();
+                refreshEngineMenusUi();
+            }
+
+            @Override
+            public void onHighlighterChanged(SketchView.HighlighterEngine engine, float sizeDp, int opacityPct) {
+                sketchView.setHighlighterEngine(engine);
+                sketchView.setHighlighterSizeDp(sizeDp);
+                sketchView.setHighlighterOpacityPercent(opacityPct);
+                refreshStylePopoverUi();
+                refreshEngineMenusUi();
+            }
+        });
         penPopover = buildPenPopover();
         hlPopover = buildHighlighterPopover();
         inkToTextPopover = buildInkToTextPopover();
@@ -1158,6 +1192,7 @@ public class OverlayService extends Service {
         boardsPopover = buildBoardsPopover();
         stylePopover = buildStylePopover();
 
+        penStudioPopover.setVisibility(View.GONE);
         penPopover.setVisibility(View.GONE);
         hlPopover.setVisibility(View.GONE);
         inkToTextPopover.setVisibility(View.GONE);
@@ -1757,10 +1792,11 @@ public class OverlayService extends Service {
 
         row.addView(makeDockDivider());
 
-        penBtn = makeGlyph(IconGlyphView.Glyph.PEN, "Pen (tap again for nibs)", 34);
+        penBtn = makeGlyph(IconGlyphView.Glyph.PEN, "Pen (tap again for size & nibs)", 34);
         penBtn.setOnClickListener(v -> {
             if (sketchView.getTool() == SketchView.Tool.PEN) {
-                togglePopover(penPopover);
+                penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                togglePopover(penStudioPopover);
             } else {
                 closePopovers();
                 selectTool(SketchView.Tool.PEN);
@@ -1768,15 +1804,17 @@ public class OverlayService extends Service {
         });
         penBtn.setOnLongClickListener(v -> {
             selectTool(SketchView.Tool.PEN);
-            togglePopover(penPopover);
+            penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+            togglePopover(penStudioPopover);
             return true;
         });
         row.addView(penBtn, dockItemParams(2));
 
-        highlighterBtn = makeGlyph(IconGlyphView.Glyph.HIGHLIGHTER, "Highlighter (tap again for tips)", 34);
+        highlighterBtn = makeGlyph(IconGlyphView.Glyph.HIGHLIGHTER, "Highlighter (tap again for size & tips)", 34);
         highlighterBtn.setOnClickListener(v -> {
             if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
-                togglePopover(hlPopover);
+                penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
+                togglePopover(penStudioPopover);
             } else {
                 closePopovers();
                 selectTool(SketchView.Tool.HIGHLIGHTER);
@@ -1784,7 +1822,8 @@ public class OverlayService extends Service {
         });
         highlighterBtn.setOnLongClickListener(v -> {
             selectTool(SketchView.Tool.HIGHLIGHTER);
-            togglePopover(hlPopover);
+            penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
+            togglePopover(penStudioPopover);
             return true;
         });
         row.addView(highlighterBtn, dockItemParams(2));
@@ -1844,6 +1883,27 @@ public class OverlayService extends Service {
         });
         row.addView(eraserBtn, dockItemParams(2));
 
+        wristRestBtn = makeGlyph(IconGlyphView.Glyph.WRIST_REST, "Wrist Rest", 34);
+        wristRestBtn.setActive(prefs.isWristRestEnabled());
+        wristRestBtn.setOnClickListener(v -> {
+            if (sketchView.isLiveMode()) {
+                Toast.makeText(this, "Switch to a board to use Wrist Rest", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            boolean next = !sketchView.isWristRestEnabled();
+            prefs.setWristRestEnabled(next);
+            sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+            sketchView.setWristRestEnabled(next);
+            wristRestBtn.setActive(next);
+            if (wristRestSwitch != null && wristRestSwitch.isChecked() != next) {
+                wristRestSwitch.setChecked(next);
+            }
+            Toast.makeText(this, next
+                    ? "Wrist Rest ON — drag bar to resize"
+                    : "Wrist Rest OFF", Toast.LENGTH_SHORT).show();
+        });
+        row.addView(wristRestBtn, dockItemParams(2));
+
         boardsBtn = makeGlyph(IconGlyphView.Glyph.BOARDS, "Boards, patterns, Palm Guard & Wrist Rest", 34);
         boardsBtn.setOnClickListener(v -> togglePopover(boardsPopover));
         row.addView(boardsBtn, dockItemParams(2));
@@ -1854,6 +1914,18 @@ public class OverlayService extends Service {
             togglePopover(stylePopover);
         });
         row.addView(styleDotBtn, dockItemParams(2));
+
+        sizeDotBtn = new StyleDotView(this);
+        sizeDotBtn.setContentDescription("Stroke thickness");
+        sizeDotBtn.setOnClickListener(v -> {
+            if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
+                penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
+            } else {
+                penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+            }
+            togglePopover(penStudioPopover);
+        });
+        row.addView(sizeDotBtn, dockItemParams(2));
 
         row.addView(makeDockDivider());
 
@@ -2192,6 +2264,10 @@ public class OverlayService extends Service {
                 sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
                 sketchView.setWristRestEnabled(checked);
             }
+            if (wristRestBtn != null) wristRestBtn.setActive(checked);
+            Toast.makeText(OverlayService.this, checked
+                    ? "Wrist Rest ON — drag bar to resize"
+                    : "Wrist Rest OFF", Toast.LENGTH_SHORT).show();
         });
         wristRestSwitch = (Switch) wristRestToggleRow.getChildAt(1);
         pop.addView(wristRestToggleRow);
@@ -2462,6 +2538,17 @@ public class OverlayService extends Service {
         }
         if (styleDotBtn != null) {
             styleDotBtn.update(sketchView.getCurrentInkColor(), sketchView.getThicknessIndex());
+        }
+        if (sizeDotBtn != null) {
+            boolean isHl = (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER);
+            float sz = isHl ? sketchView.getHighlighterSizeDp() : sketchView.getPenSizeDp();
+            int approxIdx = isHl
+                    ? Math.round((sz - BubblePrefs.MIN_HL_DP) / (BubblePrefs.MAX_HL_DP - BubblePrefs.MIN_HL_DP) * 3f)
+                    : Math.round((sz - BubblePrefs.MIN_PEN_DP) / (BubblePrefs.MAX_PEN_DP - BubblePrefs.MIN_PEN_DP) * 3f);
+            sizeDotBtn.update(sketchView.getCurrentInkColor(), clamp(approxIdx, 0, 3));
+        }
+        if (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE) {
+            penStudioPopover.updateInkColor(sketchView.getCurrentInkColor());
         }
     }
 
@@ -2784,6 +2871,7 @@ public class OverlayService extends Service {
         if (colorStudio != null && stylePopover != null && stylePopover.getVisibility() == View.VISIBLE) {
             hideSoftKeyboard(colorStudio.getHexInput());
         }
+        if (penStudioPopover != null) penStudioPopover.setVisibility(View.GONE);
         if (penPopover != null) penPopover.setVisibility(View.GONE);
         if (hlPopover != null) hlPopover.setVisibility(View.GONE);
         if (inkToTextPopover != null) inkToTextPopover.setVisibility(View.GONE);
@@ -2794,7 +2882,8 @@ public class OverlayService extends Service {
     }
 
     private boolean isAnyPopoverOpen() {
-        return (penPopover != null && penPopover.getVisibility() == View.VISIBLE)
+        return (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE)
+                || (penPopover != null && penPopover.getVisibility() == View.VISIBLE)
                 || (hlPopover != null && hlPopover.getVisibility() == View.VISIBLE)
                 || (inkToTextPopover != null && inkToTextPopover.getVisibility() == View.VISIBLE)
                 || (eraserPopover != null && eraserPopover.getVisibility() == View.VISIBLE)
@@ -2805,6 +2894,7 @@ public class OverlayService extends Service {
 
     private void applyDockPlacement() {
         if (dockContainer == null || dockPill == null
+                || penStudioPopover == null
                 || penPopover == null || hlPopover == null || inkToTextPopover == null
                 || eraserPopover == null
                 || shapesPopover == null || boardsPopover == null || stylePopover == null) {
@@ -2859,6 +2949,7 @@ public class OverlayService extends Service {
     }
 
     private void addPopoversToDock() {
+        dockContainer.addView(penStudioPopover, popoverLayoutParams());
         dockContainer.addView(penPopover, popoverLayoutParams());
         dockContainer.addView(hlPopover, popoverLayoutParams());
         dockContainer.addView(inkToTextPopover, popoverLayoutParams());

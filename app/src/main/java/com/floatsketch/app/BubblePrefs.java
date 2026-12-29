@@ -476,6 +476,108 @@ public final class BubblePrefs {
         prefs.edit().putString(KEY_HIGHLIGHTER_ENGINE, name != null ? name : "CHISEL").apply();
     }
 
+    // ==================== V5.1.2 PER-TOOL SIZE, OPACITY & STUDIO PILL ====================
+
+    public static final float MIN_PEN_DP = 1.5f;
+    public static final float MAX_PEN_DP = 36f;
+    public static final float DEFAULT_PEN_DP = 4.0f;
+
+    public static final float MIN_HL_DP = 8f;
+    public static final float MAX_HL_DP = 56f;
+    public static final float DEFAULT_HL_DP = 18f;
+
+    public static final int MIN_STROKE_OPACITY = 10;
+    public static final int MAX_STROKE_OPACITY = 100;
+
+    private static final String KEY_PEN_SIZE_PREFIX = "penSizeDp_";
+    private static final String KEY_PEN_OPACITY_PREFIX = "penOpacity_";
+    private static final String KEY_HL_SIZE_PREFIX = "hlSizeDp_";
+    private static final String KEY_HL_OPACITY_PREFIX = "hlOpacity_";
+    private static final String KEY_STUDIO_PILL_EDGE = "studioPillEdge";
+    private static final String KEY_STUDIO_PILL_COLLAPSED = "studioPillCollapsed";
+
+    public enum DockEdge {
+        BOTTOM,
+        TOP,
+        LEFT,
+        RIGHT;
+
+        public static DockEdge fromName(String name) {
+            if (name != null) {
+                for (DockEdge e : values()) {
+                    if (e.name().equalsIgnoreCase(name)) return e;
+                }
+            }
+            return BOTTOM;
+        }
+    }
+
+    public float getPenSizeDp(String engineName) {
+        String key = KEY_PEN_SIZE_PREFIX + (engineName != null ? engineName : "BALLPOINT");
+        float fallback = DEFAULT_PEN_DP;
+        if ("FOUNTAIN".equalsIgnoreCase(engineName)) fallback = 5.5f;
+        else if ("BRUSH".equalsIgnoreCase(engineName)) fallback = 8.0f;
+        else if ("FINELINER".equalsIgnoreCase(engineName)) fallback = 2.5f;
+        else if ("PENCIL".equalsIgnoreCase(engineName)) fallback = 3.5f;
+        else if ("DASHED".equalsIgnoreCase(engineName)) fallback = 3.0f;
+        float v = prefs.getFloat(key, fallback);
+        return Math.max(MIN_PEN_DP, Math.min(MAX_PEN_DP, v));
+    }
+
+    public void setPenSizeDp(String engineName, float dpVal) {
+        String key = KEY_PEN_SIZE_PREFIX + (engineName != null ? engineName : "BALLPOINT");
+        prefs.edit().putFloat(key, Math.max(MIN_PEN_DP, Math.min(MAX_PEN_DP, dpVal))).apply();
+    }
+
+    public int getPenOpacityPercent(String engineName) {
+        String key = KEY_PEN_OPACITY_PREFIX + (engineName != null ? engineName : "BALLPOINT");
+        int fallback = "PENCIL".equalsIgnoreCase(engineName) ? 75 : 100;
+        return clamp(prefs.getInt(key, fallback), MIN_STROKE_OPACITY, MAX_STROKE_OPACITY);
+    }
+
+    public void setPenOpacityPercent(String engineName, int pct) {
+        String key = KEY_PEN_OPACITY_PREFIX + (engineName != null ? engineName : "BALLPOINT");
+        prefs.edit().putInt(key, clamp(pct, MIN_STROKE_OPACITY, MAX_STROKE_OPACITY)).apply();
+    }
+
+    public float getHighlighterSizeDp(String engineName) {
+        String key = KEY_HL_SIZE_PREFIX + (engineName != null ? engineName : "CHISEL");
+        float fallback = "STRAIGHT_UNDERLINE".equalsIgnoreCase(engineName) ? 14f : DEFAULT_HL_DP;
+        float v = prefs.getFloat(key, fallback);
+        return Math.max(MIN_HL_DP, Math.min(MAX_HL_DP, v));
+    }
+
+    public void setHighlighterSizeDp(String engineName, float dpVal) {
+        String key = KEY_HL_SIZE_PREFIX + (engineName != null ? engineName : "CHISEL");
+        prefs.edit().putFloat(key, Math.max(MIN_HL_DP, Math.min(MAX_HL_DP, dpVal))).apply();
+    }
+
+    public int getHighlighterOpacityPercent(String engineName) {
+        String key = KEY_HL_OPACITY_PREFIX + (engineName != null ? engineName : "CHISEL");
+        return clamp(prefs.getInt(key, 38), MIN_STROKE_OPACITY, MAX_STROKE_OPACITY);
+    }
+
+    public void setHighlighterOpacityPercent(String engineName, int pct) {
+        String key = KEY_HL_OPACITY_PREFIX + (engineName != null ? engineName : "CHISEL");
+        prefs.edit().putInt(key, clamp(pct, MIN_STROKE_OPACITY, MAX_STROKE_OPACITY)).apply();
+    }
+
+    public DockEdge getStudioPillEdge() {
+        return DockEdge.fromName(prefs.getString(KEY_STUDIO_PILL_EDGE, DockEdge.BOTTOM.name()));
+    }
+
+    public void setStudioPillEdge(DockEdge edge) {
+        prefs.edit().putString(KEY_STUDIO_PILL_EDGE, (edge != null ? edge : DockEdge.BOTTOM).name()).apply();
+    }
+
+    public boolean isStudioPillCollapsed() {
+        return prefs.getBoolean(KEY_STUDIO_PILL_COLLAPSED, false);
+    }
+
+    public void setStudioPillCollapsed(boolean collapsed) {
+        prefs.edit().putBoolean(KEY_STUDIO_PILL_COLLAPSED, collapsed).apply();
+    }
+
     public List<Integer> getCustomSwatches() {
         List<Integer> list = new ArrayList<>();
         String raw = prefs.getString(KEY_CUSTOM_SWATCHES, "");
