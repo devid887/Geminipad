@@ -316,6 +316,28 @@ public final class BubblePrefs {
         prefs.edit().putString(KEY_PEN_ENGINE, name != null ? name : "BALLPOINT").apply();
     }
 
+    public static final int MIN_ERASER_DP = 8;
+    public static final int MAX_ERASER_DP = 90;
+    public static final int DEFAULT_ERASER_DP = 32;
+    private static final String KEY_ERASER_SIZE_DP = "eraserSizeDp";
+    private static final String KEY_ERASER_MODE = "eraserMode";
+
+    public int getEraserSizeDp() {
+        return clamp(prefs.getInt(KEY_ERASER_SIZE_DP, DEFAULT_ERASER_DP), MIN_ERASER_DP, MAX_ERASER_DP);
+    }
+
+    public void setEraserSizeDp(int sizeDp) {
+        prefs.edit().putInt(KEY_ERASER_SIZE_DP, clamp(sizeDp, MIN_ERASER_DP, MAX_ERASER_DP)).apply();
+    }
+
+    public String getEraserModeName() {
+        return prefs.getString(KEY_ERASER_MODE, "AREA");
+    }
+
+    public void setEraserModeName(String modeName) {
+        prefs.edit().putString(KEY_ERASER_MODE, modeName != null ? modeName : "AREA").apply();
+    }
+
     public String getHighlighterEngineName() {
         return prefs.getString(KEY_HIGHLIGHTER_ENGINE, "CHISEL");
     }

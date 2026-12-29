@@ -344,7 +344,7 @@ public class MainActivity extends Activity {
         );
         outer.addView(content, contentLp);
 
-        content.addView(buildHeader("FloatSketch", "5.0.2", true), matchWrap());
+        content.addView(buildHeader("FloatSketch", "5.0.3", true), matchWrap());
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Editorial notes, PDF annotations & quiet screen sketching");

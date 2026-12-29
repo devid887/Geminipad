@@ -5,12 +5,18 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -26,6 +32,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -48,15 +55,19 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FloatSketch v5.0.1 Editorial Notebook Studio:
+ * FloatSketch v5.0.3 Editorial Notebook Studio:
  * - Segmented mode switcher: Draw | Text Page | Hybrid
  * - Full-page scrollable editable text document with formatting bar (H1/Body, Bullet, Checklist, S/M/L, Serif/Sans, Copy)
  * - Active Ink-to-Text (A✎) pen mode with 1,000ms auto-convert, floating ✓ Convert pill, Pack Manager & Convert Whole Page
+ * - Full Eraser Popover (Area/Stroke modes, 8-90dp slider, S/M/L presets, Clear Page)
+ * - Lasso Select/Move/Resize/Recolor/To-Text/Save-as-Sticker/Delete & movable/resizable TextBlocks
+ * - WhatsApp-style Sticker & Animated GIF Drawer with custom pack import
  * - Complete page management: Prev/Next, visual Page Sorter Grid, Add, Duplicate, Move Left/Right, Delete, per-page Board & Cornell template
  */
 public class NoteStudioActivity extends Activity {
 
     public static final String EXTRA_NOTEBOOK_ID = "extra_notebook_id";
+    private static final int REQ_PICK_STICKER = 3011;
 
     private static final String DOC_DRAW = "DRAW";
     private static final String DOC_TEXT = "TEXT";
@@ -107,9 +118,18 @@ public class NoteStudioActivity extends Activity {
     private LinearLayout penMenu;
     private LinearLayout hlMenu;
     private LinearLayout inkToTextMenu;
+    private LinearLayout eraserMenu;
+    private SeekBar eraserSizeSeek;
+    private TextView eraserSizeLabel;
+    private TextView eraserAreaBtn;
+    private TextView eraserStrokeBtn;
     private TextView packStatusPill;
     private LinearLayout boardsMenu;
     private ColorStudioView colorStudio;
+    private boolean colorStudioRecolorsSelection = false;
+    private StickerDrawerView stickerDrawer;
+    private String pendingStickerPackId;
+    private LinearLayout selectionPill;
     private LinearLayout ocrBar;
     private TextView ocrTextView;
     private String lastOcrText = "";
@@ -118,6 +138,8 @@ public class NoteStudioActivity extends Activity {
 
     private LinearLayout textPromptBar;
     private EditText textPromptInput;
+    private TextView textPromptActionBtn;
+    private boolean textPromptEditMode = false;
     private float pendingTextX;
     private float pendingTextY;
 
@@ -125,7 +147,9 @@ public class NoteStudioActivity extends Activity {
     private IconGlyphView penBtn;
     private IconGlyphView inkToTextBtn;
     private IconGlyphView hlBtn;
+    private IconGlyphView lassoBtn;
     private IconGlyphView textBtn;
+    private IconGlyphView stickerBtn;
     private IconGlyphView handBtn;
     private IconGlyphView eraserBtn;
     private IconGlyphView undoBtn;
@@ -157,19 +181,73 @@ public class NoteStudioActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (sketchView != null) sketchView.resumeAnimations();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
-        if (sketchView != null) sketchView.cancelPendingInkFlush();
+        if (sketchView != null) {
+            sketchView.cancelPendingInkFlush();
+            sketchView.pauseAnimations();
+        }
         handler.removeCallbacks(autoSaveRunnable);
         persistNotebookSync();
     }
 
     @Override
     protected void onDestroy() {
-        if (sketchView != null) sketchView.cancelPendingInkFlush();
+        if (sketchView != null) {
+            sketchView.cancelPendingInkFlush();
+            sketchView.pauseAnimations();
+        }
         handler.removeCallbacksAndMessages(null);
         ioExecutor.shutdown();
         super.onDestroy();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_STICKER && resultCode == RESULT_OK && data != null) {
+            final String targetPack = pendingStickerPackId != null
+                    ? pendingStickerPackId
+                    : StickerStore.getOrCreateDefaultCustomPack(this).id;
+            List<Uri> uris = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (uris.isEmpty()) return;
+            ioExecutor.execute(() -> {
+                int added = 0;
+                for (Uri uri : uris) {
+                    String name = queryDisplayName(uri);
+                    if (StickerStore.importStickerFromUri(getApplicationContext(), targetPack, uri, name) != null) {
+                        added++;
+                    }
+                }
+                final int count = added;
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (stickerDrawer != null) {
+                        stickerDrawer.selectPack(targetPack);
+                        stickerDrawer.setVisibility(View.VISIBLE);
+                    }
+                    Toast.makeText(this, count > 0
+                            ? "Added " + count + " sticker(s)"
+                            : "Could not import selected image", Toast.LENGTH_SHORT).show();
+                });
+            });
+        }
     }
 
     @Override
@@ -189,6 +267,10 @@ public class NoteStudioActivity extends Activity {
         }
         if (isAnyPopoverOpen()) {
             closePopovers();
+            return;
+        }
+        if (sketchView != null && sketchView.hasSelection()) {
+            sketchView.clearSelection();
             return;
         }
         persistNotebookSync();
@@ -271,6 +353,8 @@ public class NoteStudioActivity extends Activity {
         sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
         sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
         sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
+        sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
+        sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setInkColor(ThemePalette.ESPRESSO);
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
@@ -285,6 +369,8 @@ public class NoteStudioActivity extends Activity {
         });
         sketchView.setOnContentChangedListener(this::scheduleAutoSave);
         sketchView.setOnTextPlaceRequestListener(this::showTextPrompt);
+        sketchView.setOnTextEditRequestListener(this::showEditTextPrompt);
+        sketchView.setOnSelectionListener(this::updateSelectionPill);
         sketchView.setOnInkBufferListener(new SketchView.OnInkBufferListener() {
             @Override
             public void onInkBufferUpdated(boolean hasBuffer) {
@@ -383,6 +469,18 @@ public class NoteStudioActivity extends Activity {
         stageHost.addView(workspaceSplit, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        // Floating selection pill (TextBlock / Sticker / Lasso)
+        selectionPill = new LinearLayout(this);
+        selectionPill.setOrientation(LinearLayout.HORIZONTAL);
+        selectionPill.setGravity(Gravity.CENTER_VERTICAL);
+        selectionPill.setBackground(makeRounded(palette.card, dp(999), palette.border, dp(1)));
+        selectionPill.setElevation(dp(16));
+        selectionPill.setPadding(dp(6), dp(5), dp(6), dp(5));
+        selectionPill.setVisibility(View.GONE);
+        stageHost.addView(selectionPill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
+
         // Popovers floating cleanly above bottom toolbar
         penMenu = buildPenEngineMenu();
         penMenu.setVisibility(View.GONE);
@@ -396,16 +494,51 @@ public class NoteStudioActivity extends Activity {
         inkToTextMenu.setVisibility(View.GONE);
         stageHost.addView(inkToTextMenu, bottomPopoverLp());
 
+        eraserMenu = buildEraserMenu();
+        eraserMenu.setVisibility(View.GONE);
+        stageHost.addView(eraserMenu, bottomPopoverLp());
+
         boardsMenu = buildBoardsMenu();
         boardsMenu.setVisibility(View.GONE);
         stageHost.addView(boardsMenu, bottomPopoverLp());
 
         colorStudio = new ColorStudioView(this, prefs, palette, sketchView.getCurrentInkColor(), col -> {
-            sketchView.setInkColor(col);
+            if (colorStudioRecolorsSelection && sketchView.hasSelection()) {
+                sketchView.recolorSelection(col);
+            } else {
+                sketchView.setInkColor(col);
+            }
             updateColorDot();
         });
         colorStudio.setVisibility(View.GONE);
         stageHost.addView(colorStudio, bottomPopoverLp());
+
+        stickerDrawer = new StickerDrawerView(this, palette, new StickerDrawerView.Listener() {
+            @Override
+            public void onStickerSelected(StickerStore.StickerItemMeta item) {
+                if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+                sketchView.addStickerAtCenter(item.path);
+                StickerStore.recordRecent(NoteStudioActivity.this, item.path);
+                stickerDrawer.setVisibility(View.GONE);
+                refreshToolbarState();
+            }
+
+            @Override
+            public void onRequestAddMedia(String targetPackId) {
+                launchStickerPicker(targetPackId);
+            }
+
+            @Override
+            public void onCloseRequested() {
+                stickerDrawer.setVisibility(View.GONE);
+            }
+        });
+        stickerDrawer.setVisibility(View.GONE);
+        FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM);
+        sdLp.setMargins(dp(10), 0, dp(10), dp(8));
+        stageHost.addView(stickerDrawer, sdLp);
 
         ocrBar = buildOcrResultBar();
         ocrBar.setVisibility(View.GONE);
@@ -647,6 +780,15 @@ public class NoteStudioActivity extends Activity {
         });
         row.addView(hlBtn, gap(3));
 
+        lassoBtn = makeIcon(IconGlyphView.Glyph.LASSO, "Lasso select & resize", 34);
+        lassoBtn.setOnClickListener(v -> {
+            closePopovers();
+            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+            sketchView.setTool(SketchView.Tool.LASSO);
+            refreshToolbarState();
+        });
+        row.addView(lassoBtn, gap(3));
+
         textBtn = makeIcon(IconGlyphView.Glyph.TEXT, "Canvas text label", 34);
         textBtn.setOnClickListener(v -> {
             closePopovers();
@@ -656,6 +798,14 @@ public class NoteStudioActivity extends Activity {
         });
         row.addView(textBtn, gap(3));
 
+        stickerBtn = makeIcon(IconGlyphView.Glyph.STICKER, "Stickers & GIFs", 34);
+        stickerBtn.setOnClickListener(v -> {
+            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+            stickerDrawer.refresh();
+            togglePopover(stickerDrawer);
+        });
+        row.addView(stickerBtn, gap(3));
+
         handBtn = makeIcon(IconGlyphView.Glyph.HAND, "Pan canvas", 34);
         handBtn.setOnClickListener(v -> {
             closePopovers();
@@ -664,11 +814,21 @@ public class NoteStudioActivity extends Activity {
         });
         row.addView(handBtn, gap(3));
 
-        eraserBtn = makeIcon(IconGlyphView.Glyph.ERASER, "Eraser", 34);
+        eraserBtn = makeIcon(IconGlyphView.Glyph.ERASER, "Eraser (tap again for size/mode)", 34);
         eraserBtn.setOnClickListener(v -> {
-            closePopovers();
+            if (sketchView.getTool() == SketchView.Tool.ERASER) {
+                togglePopover(eraserMenu);
+            } else {
+                closePopovers();
+                sketchView.setTool(SketchView.Tool.ERASER);
+                refreshToolbarState();
+            }
+        });
+        eraserBtn.setOnLongClickListener(v -> {
             sketchView.setTool(SketchView.Tool.ERASER);
             refreshToolbarState();
+            togglePopover(eraserMenu);
+            return true;
         });
         row.addView(eraserBtn, gap(4));
 
@@ -676,7 +836,10 @@ public class NoteStudioActivity extends Activity {
         colorWrap.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
         colorDot = new View(this);
         colorWrap.addView(colorDot, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        colorWrap.setOnClickListener(v -> togglePopover(colorStudio));
+        colorWrap.setOnClickListener(v -> {
+            colorStudioRecolorsSelection = false;
+            togglePopover(colorStudio);
+        });
         row.addView(colorWrap, gap(4));
 
         IconGlyphView boardsBtn = makeIcon(IconGlyphView.Glyph.BOARDS, "Board, templates & Wrist Rest", 34);
@@ -1394,6 +1557,16 @@ public class NoteStudioActivity extends Activity {
         });
         row.addView(copy, menuItemLp());
 
+        TextView placeCanvas = makeMenuPill("Place on Page", false);
+        placeCanvas.setOnClickListener(v -> {
+            if (!lastOcrText.isEmpty()) {
+                if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+                sketchView.placeTextAtLastInkBounds(lastOcrText);
+            }
+            ocrBar.setVisibility(View.GONE);
+        });
+        row.addView(placeCanvas, menuItemLp());
+
         TextView toDoc = makeMenuPill("Append to Text", false);
         toDoc.setOnClickListener(v -> {
             appendTextToDocument(lastOcrText, true);
@@ -1444,24 +1617,40 @@ public class NoteStudioActivity extends Activity {
         cancel.setOnClickListener(v -> hideTextPrompt());
         actions.addView(cancel, menuItemLp());
 
-        TextView add = makeMenuPill("Add", true);
-        add.setOnClickListener(v -> {
+        textPromptActionBtn = makeMenuPill("Add", true);
+        textPromptActionBtn.setOnClickListener(v -> {
             String txt = textPromptInput.getText().toString();
-            if (!txt.trim().isEmpty()) {
+            if (textPromptEditMode) {
+                sketchView.editSelectedText(txt);
+            } else if (!txt.trim().isEmpty()) {
                 sketchView.addTextLabel(txt, pendingTextX, pendingTextY);
             }
             hideTextPrompt();
         });
-        actions.addView(add, menuItemLp());
+        actions.addView(textPromptActionBtn, menuItemLp());
         bar.addView(actions, alp);
         return bar;
     }
 
     private void showTextPrompt(float wx, float wy) {
         closePopovers();
+        textPromptEditMode = false;
         pendingTextX = wx;
         pendingTextY = wy;
         textPromptInput.setText("");
+        if (textPromptActionBtn != null) textPromptActionBtn.setText("Add");
+        textPromptBar.setVisibility(View.VISIBLE);
+        textPromptInput.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(textPromptInput, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void showEditTextPrompt(String currentText) {
+        closePopovers();
+        textPromptEditMode = true;
+        textPromptInput.setText(currentText != null ? currentText : "");
+        textPromptInput.setSelection(textPromptInput.getText().length());
+        if (textPromptActionBtn != null) textPromptActionBtn.setText("Save");
         textPromptBar.setVisibility(View.VISIBLE);
         textPromptInput.requestFocus();
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -1536,11 +1725,291 @@ public class NoteStudioActivity extends Activity {
         }
     }
 
+    private LinearLayout buildEraserMenu() {
+        LinearLayout pop = makePopoverBox();
+        pop.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Eraser");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTextColor(palette.textPrimary);
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        eraserSizeLabel = new TextView(this);
+        eraserSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        eraserSizeLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        eraserSizeLabel.setTextColor(palette.textSecondary);
+        headerRow.addView(eraserSizeLabel);
+        pop.addView(headerRow, new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        eraserSizeSeek = new SeekBar(this);
+        eraserSizeSeek.setMax(BubblePrefs.MAX_ERASER_DP - BubblePrefs.MIN_ERASER_DP);
+        eraserSizeSeek.setProgress(prefs.getEraserSizeDp() - BubblePrefs.MIN_ERASER_DP);
+        eraserSizeSeek.setProgressTintList(ColorStateList.valueOf(palette.activePillBg));
+        eraserSizeSeek.setThumbTintList(ColorStateList.valueOf(palette.activePillBg));
+        eraserSizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int dpVal = BubblePrefs.MIN_ERASER_DP + progress;
+                if (eraserSizeLabel != null) eraserSizeLabel.setText(dpVal + " dp");
+                if (fromUser && sketchView != null) {
+                    sketchView.setEraserSizeDp(dpVal);
+                    prefs.setEraserSizeDp(dpVal);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(4);
+        sLp.bottomMargin = dp(8);
+        pop.addView(eraserSizeSeek, sLp);
+
+        LinearLayout presetsRow = new LinearLayout(this);
+        presetsRow.setOrientation(LinearLayout.HORIZONTAL);
+        presetsRow.setGravity(Gravity.CENTER_VERTICAL);
+        int[] presetVals = new int[] { 14, 32, 64 };
+        String[] presetNames = new String[] { "Small 14dp", "Med 32dp", "Large 64dp" };
+        for (int i = 0; i < presetVals.length; i++) {
+            final int val = presetVals[i];
+            TextView chip = makeMenuPill(presetNames[i], false);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            chip.setPadding(dp(10), dp(6), dp(10), dp(6));
+            chip.setOnClickListener(v -> {
+                prefs.setEraserSizeDp(val);
+                sketchView.setEraserSizeDp(val);
+                refreshEraserMenuUi();
+            });
+            presetsRow.addView(chip, menuItemLp());
+        }
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT);
+        prLp.bottomMargin = dp(8);
+        pop.addView(presetsRow, prLp);
+
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        eraserAreaBtn = makeMenuPill("Area", false);
+        eraserAreaBtn.setOnClickListener(v -> {
+            prefs.setEraserModeName(SketchView.EraserMode.AREA.name());
+            sketchView.setEraserMode(SketchView.EraserMode.AREA);
+            refreshEraserMenuUi();
+        });
+        modeRow.addView(eraserAreaBtn, menuItemLp());
+
+        eraserStrokeBtn = makeMenuPill("Stroke", false);
+        eraserStrokeBtn.setOnClickListener(v -> {
+            prefs.setEraserModeName(SketchView.EraserMode.STROKE.name());
+            sketchView.setEraserMode(SketchView.EraserMode.STROKE);
+            refreshEraserMenuUi();
+        });
+        modeRow.addView(eraserStrokeBtn, menuItemLp());
+
+        modeRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView clearBtn = makeMenuPill("Clear Page", false);
+        clearBtn.setTextColor(palette.dangerText);
+        clearBtn.setBackground(makeRounded(palette.dangerBg, dp(999), 0, 0));
+        clearBtn.setOnClickListener(v -> {
+            sketchView.clearCanvas();
+            closePopovers();
+        });
+        modeRow.addView(clearBtn);
+        pop.addView(modeRow, new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        refreshEraserMenuUi();
+        return pop;
+    }
+
+    private void refreshEraserMenuUi() {
+        if (sketchView == null) return;
+        int curDp = Math.round(sketchView.getEraserSizeDp());
+        if (eraserSizeLabel != null) eraserSizeLabel.setText(curDp + " dp");
+        if (eraserSizeSeek != null) {
+            int p = Math.max(0, Math.min(eraserSizeSeek.getMax(), curDp - BubblePrefs.MIN_ERASER_DP));
+            if (eraserSizeSeek.getProgress() != p) eraserSizeSeek.setProgress(p);
+        }
+        boolean isArea = sketchView.getEraserMode() == SketchView.EraserMode.AREA;
+        if (eraserAreaBtn != null) {
+            eraserAreaBtn.setTextColor(isArea ? palette.activePillText : palette.textPrimary);
+            eraserAreaBtn.setBackground(makeRounded(isArea ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (eraserStrokeBtn != null) {
+            eraserStrokeBtn.setTextColor(!isArea ? palette.activePillText : palette.textPrimary);
+            eraserStrokeBtn.setBackground(makeRounded(!isArea ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+    }
+
+    private void updateSelectionPill(SketchView.SelectionKind kind, RectF screenBounds) {
+        if (selectionPill == null) return;
+        if (kind == SketchView.SelectionKind.NONE || screenBounds == null) {
+            selectionPill.setVisibility(View.GONE);
+            return;
+        }
+        selectionPill.removeAllViews();
+        if (kind == SketchView.SelectionKind.TEXT_BLOCK) {
+            selectionPill.addView(makeSelAction("Edit", () -> showEditTextPrompt(sketchView.getSelectedTextValue())));
+            selectionPill.addView(makeSelAction("Color", () -> {
+                colorStudioRecolorsSelection = true;
+                togglePopover(colorStudio);
+            }));
+            selectionPill.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            selectionPill.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+        } else if (kind == SketchView.SelectionKind.STICKER) {
+            selectionPill.addView(makeSelAction("0.75×", () -> sketchView.scaleSelectionWithUndo(0.75f)));
+            selectionPill.addView(makeSelAction("1.25×", () -> sketchView.scaleSelectionWithUndo(1.25f)));
+            selectionPill.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            selectionPill.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+        } else if (kind == SketchView.SelectionKind.LASSO) {
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(makeSelAction("0.75×", () -> sketchView.scaleSelectionWithUndo(0.75f)));
+            row.addView(makeSelAction("1.25×", () -> sketchView.scaleSelectionWithUndo(1.25f)));
+            row.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            row.addView(makeSelAction("Recolor", () -> {
+                colorStudioRecolorsSelection = true;
+                togglePopover(colorStudio);
+            }));
+            row.addView(makeSelAction("To Text", this::convertLassoToText));
+            row.addView(makeSelAction("Sticker", this::saveLassoAsSticker));
+            row.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+            hsv.addView(row);
+            selectionPill.addView(hsv);
+        }
+
+        selectionPill.setVisibility(View.VISIBLE);
+        selectionPill.measure(
+                View.MeasureSpec.makeMeasureSpec(Math.max(1, getResources().getDisplayMetrics().widthPixels - dp(16)), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int pw = Math.min(selectionPill.getMeasuredWidth(), getResources().getDisplayMetrics().widthPixels - dp(16));
+        int ph = selectionPill.getMeasuredHeight();
+        int parentW = ((View) selectionPill.getParent()).getWidth();
+        int parentH = ((View) selectionPill.getParent()).getHeight();
+        int x = Math.round(screenBounds.centerX() - pw * 0.5f);
+        int y = Math.round(screenBounds.top - ph - dp(12));
+        if (y < dp(8)) y = Math.round(screenBounds.bottom + dp(12));
+        if (parentW > 0) x = Math.max(dp(8), Math.min(parentW - pw - dp(8), x));
+        if (parentH > 0) y = Math.max(dp(8), Math.min(parentH - ph - dp(8), y));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) selectionPill.getLayoutParams();
+        lp.leftMargin = x;
+        lp.topMargin = y;
+        selectionPill.setLayoutParams(lp);
+    }
+
+    private TextView makeSelAction(String label, Runnable action) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setTextColor(palette.textPrimary);
+        tv.setBackground(makeRounded(palette.elevated, dp(999), palette.border, dp(1)));
+        tv.setPadding(dp(9), dp(5), dp(9), dp(5));
+        tv.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMarginEnd(dp(4));
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private TextView makeSelDanger(String label, Runnable action) {
+        TextView tv = makeSelAction(label, action);
+        tv.setTextColor(palette.dangerText);
+        tv.setBackground(makeRounded(palette.dangerBg, dp(999), 0, 0));
+        return tv;
+    }
+
+    private void convertLassoToText() {
+        List<HandwritingEngine.LineChunk> chunks = sketchView.buildSelectedInkChunks();
+        if (chunks.isEmpty()) {
+            Toast.makeText(this, "No handwritten strokes in selection", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Converting selection…", Toast.LENGTH_SHORT).show();
+        HandwritingEngine.recognizeLines(this, chunks, "", prefs.isOfflineMode(),
+                new HandwritingEngine.Callback() {
+                    @Override
+                    public void onDownloading(String statusMessage) {
+                        runOnUiThread(() -> Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_SHORT).show());
+                    }
+
+                    @Override
+                    public void onResult(String recognizedText) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            sketchView.replaceSelectedStrokesWithText(recognizedText);
+                            Toast.makeText(NoteStudioActivity.this, "Converted in place", Toast.LENGTH_SHORT).show();
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        runOnUiThread(() -> Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show());
+                    }
+                });
+    }
+
+    private void saveLassoAsSticker() {
+        Bitmap cutout = sketchView.renderSelectionAsStickerBitmap();
+        if (cutout == null) {
+            Toast.makeText(this, "Selection is empty", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                StickerStore.StickerPack pack = StickerStore.getOrCreateDefaultCustomPack(getApplicationContext());
+                StickerStore.StickerItemMeta saved = StickerStore.saveBitmapAsSticker(
+                        getApplicationContext(), pack.id, "Cutout", cutout);
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (stickerDrawer != null) stickerDrawer.refresh();
+                    Toast.makeText(this, saved != null ? "Saved to " + pack.name : "Could not save sticker",
+                            Toast.LENGTH_SHORT).show();
+                });
+            } finally {
+                if (!cutout.isRecycled()) cutout.recycle();
+            }
+        });
+    }
+
+    private void launchStickerPicker(String targetPackId) {
+        pendingStickerPackId = targetPackId;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/png", "image/webp", "image/gif", "image/jpeg" });
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_PICK_STICKER);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "No image picker available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                return c.getString(0);
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "Sticker";
+    }
+
     private void togglePopover(View target) {
         boolean show = (target.getVisibility() != View.VISIBLE);
         closePopovers();
         if (show) {
             if (target == inkToTextMenu) refreshPackStatusUi();
+            if (target == eraserMenu) refreshEraserMenuUi();
             target.setVisibility(View.VISIBLE);
         }
     }
@@ -1549,16 +2018,20 @@ public class NoteStudioActivity extends Activity {
         penMenu.setVisibility(View.GONE);
         hlMenu.setVisibility(View.GONE);
         inkToTextMenu.setVisibility(View.GONE);
+        if (eraserMenu != null) eraserMenu.setVisibility(View.GONE);
         boardsMenu.setVisibility(View.GONE);
         colorStudio.setVisibility(View.GONE);
+        if (stickerDrawer != null) stickerDrawer.setVisibility(View.GONE);
     }
 
     private boolean isAnyPopoverOpen() {
         return penMenu.getVisibility() == View.VISIBLE
                 || hlMenu.getVisibility() == View.VISIBLE
                 || inkToTextMenu.getVisibility() == View.VISIBLE
+                || (eraserMenu != null && eraserMenu.getVisibility() == View.VISIBLE)
                 || boardsMenu.getVisibility() == View.VISIBLE
-                || colorStudio.getVisibility() == View.VISIBLE;
+                || colorStudio.getVisibility() == View.VISIBLE
+                || (stickerDrawer != null && stickerDrawer.getVisibility() == View.VISIBLE);
     }
 
     private void refreshToolbarState() {
@@ -1566,6 +2039,7 @@ public class NoteStudioActivity extends Activity {
         penBtn.setActive(t == SketchView.Tool.PEN);
         inkToTextBtn.setActive(t == SketchView.Tool.INK_TO_TEXT);
         hlBtn.setActive(t == SketchView.Tool.HIGHLIGHTER);
+        if (lassoBtn != null) lassoBtn.setActive(t == SketchView.Tool.LASSO);
         textBtn.setActive(t == SketchView.Tool.TEXT);
         handBtn.setActive(t == SketchView.Tool.HAND);
         eraserBtn.setActive(t == SketchView.Tool.ERASER);

@@ -20,6 +20,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -46,6 +47,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -65,9 +67,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Foreground specialUse service hosting FloatSketch v5.0:
+ * Foreground specialUse service hosting FloatSketch v5.0.3:
  * - Warm Espresso & Champagne floating dock matching the active ThemePalette
- * - 4 Pen engines (Ballpoint, Fountain, Pencil, Mono Tech) & 3 Highlighter engines
+ * - 4 Pen engines (including true calligraphic Fountain Pen) & 3 Highlighter engines
+ * - Eraser Popover (Area/Stroke, 8-90dp slider, S/M/L presets, Clear Page)
+ * - Lasso Select/Move/Resize/Recolor/To-Text/Save-as-Sticker/Delete & movable/resizable TextBlocks
  * - Full ColorStudioView popover with HSV square, Hue/Alpha bars, hex input & saved swatches
  * - On-device ML Kit Handwriting-to-Text (A✎) with floating Replace / Copy / Dismiss bar
  * - Preserves infinite canvas, Live capture, Wrist Rest, Quick Text, Save to Gallery,
@@ -123,9 +127,16 @@ public class OverlayService extends Service {
 
     // Text label prompt bar
     private LinearLayout textPromptBar;
+    private TextView textPromptHeader;
     private EditText textPromptInput;
+    private TextView textPromptActionBtn;
+    private boolean textPromptEditMode = false;
     private float pendingTextWorldX;
     private float pendingTextWorldY;
+
+    // Floating selection pill
+    private LinearLayout selectionPill;
+    private boolean colorStudioRecolorsSelection = false;
 
     // Handwriting-to-Text result bar & active Ink-to-Text controls
     private LinearLayout ocrBar;
@@ -141,6 +152,11 @@ public class OverlayService extends Service {
     private LinearLayout penPopover;
     private LinearLayout hlPopover;
     private LinearLayout inkToTextPopover;
+    private LinearLayout eraserPopover;
+    private SeekBar eraserSizeSeek;
+    private TextView eraserSizeLabel;
+    private TextView eraserAreaBtn;
+    private TextView eraserStrokeBtn;
     private LinearLayout shapesPopover;
     private LinearLayout boardsPopover;
     private LinearLayout stylePopover;
@@ -156,6 +172,7 @@ public class OverlayService extends Service {
     private IconGlyphView highlighterBtn;
     private IconGlyphView shapesBtn;
     private IconGlyphView writeTextBtn;
+    private IconGlyphView lassoBtn;
     private IconGlyphView textBtn;
     private IconGlyphView handBtn;
     private IconGlyphView eraserBtn;
@@ -289,6 +306,9 @@ public class OverlayService extends Service {
         } catch (IllegalArgumentException ignored) {
         }
         removeDismissPill();
+        if (sketchView != null) {
+            sketchView.pauseAnimations();
+        }
         removeViewSafely(overlayRoot, overlayAdded);
         overlayAdded = false;
         removeViewSafely(bubbleView, bubbleAdded);
@@ -780,6 +800,8 @@ public class OverlayService extends Service {
             sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
             sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
             sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
+            sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
+            sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
             if (!sketchView.hasStrokes()) {
                 sketchView.setBoardMode(prefs.getDefaultBoardMode());
                 sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
@@ -787,6 +809,7 @@ public class OverlayService extends Service {
             refreshEngineMenusUi();
             refreshBoardsPopoverUi();
             refreshStylePopoverUi();
+            refreshEraserPopoverUi();
         }
 
         if (overlayParams == null) {
@@ -820,6 +843,7 @@ public class OverlayService extends Service {
             dockContainer.setAlpha(1f);
             applyDockPlacement();
             updateWristRestVisibilityAndSize();
+            if (sketchView != null) sketchView.resumeAnimations();
             overlayRoot.requestFocus();
         } catch (RuntimeException e) {
             Toast.makeText(this, "Unable to open drawing overlay", Toast.LENGTH_SHORT).show();
@@ -832,7 +856,11 @@ public class OverlayService extends Service {
         closePopovers();
         dismissTextPrompt();
         dismissOcrBar();
-        if (sketchView != null) sketchView.clearInkBuffer();
+        if (sketchView != null) {
+            sketchView.clearInkBuffer();
+            sketchView.clearSelection();
+            sketchView.pauseAnimations();
+        }
         uiTempHidden = false;
         if (overlayAdded) {
             removeViewSafely(overlayRoot, true);
@@ -860,6 +888,8 @@ public class OverlayService extends Service {
                         restoreDockAfterTempHide();
                     } else if (isAnyPopoverOpen()) {
                         closePopovers();
+                    } else if (sketchView != null && sketchView.hasSelection()) {
+                        sketchView.clearSelection();
                     } else {
                         hideOverlay(true);
                     }
@@ -879,10 +909,14 @@ public class OverlayService extends Service {
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
         sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
         sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
+        sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
+        sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setInkColor(initMode.isLight ? ThemePalette.ESPRESSO : ThemePalette.CREAM);
         sketchView.setOnHistoryChangeListener(this::updateHistoryButtons);
         sketchView.setOnTransformChangeListener(this::onTransformChanged);
         sketchView.setOnTextPlaceRequestListener(this::showTextPromptAt);
+        sketchView.setOnTextEditRequestListener(this::showEditTextPrompt);
+        sketchView.setOnSelectionListener(this::updateSelectionPill);
         sketchView.setOnInkBufferListener(new SketchView.OnInkBufferListener() {
             @Override
             public void onInkBufferUpdated(boolean hasBuffer) {
@@ -899,6 +933,20 @@ public class OverlayService extends Service {
         overlayRoot.addView(sketchView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        // Floating selection pill (TextBlock / Sticker / Lasso)
+        selectionPill = new LinearLayout(this);
+        selectionPill.setOrientation(LinearLayout.HORIZONTAL);
+        selectionPill.setGravity(Gravity.CENTER_VERTICAL);
+        selectionPill.setBackground(makeRoundedBg(palette.card, dp(999), palette.border, dp(1)));
+        selectionPill.setElevation(dp(16));
+        selectionPill.setPadding(dp(6), dp(5), dp(6), dp(5));
+        selectionPill.setVisibility(View.GONE);
+        overlayRoot.addView(selectionPill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START
         ));
 
         // Resizable frosted Wrist-Rest Shield (Palm Pad)
@@ -976,6 +1024,7 @@ public class OverlayService extends Service {
         penPopover = buildPenPopover();
         hlPopover = buildHighlighterPopover();
         inkToTextPopover = buildInkToTextPopover();
+        eraserPopover = buildEraserPopover();
         shapesPopover = buildShapesPopover();
         boardsPopover = buildBoardsPopover();
         stylePopover = buildStylePopover();
@@ -983,6 +1032,7 @@ public class OverlayService extends Service {
         penPopover.setVisibility(View.GONE);
         hlPopover.setVisibility(View.GONE);
         inkToTextPopover.setVisibility(View.GONE);
+        eraserPopover.setVisibility(View.GONE);
         shapesPopover.setVisibility(View.GONE);
         boardsPopover.setVisibility(View.GONE);
         stylePopover.setVisibility(View.GONE);
@@ -1103,12 +1153,12 @@ public class OverlayService extends Service {
         bar.setElevation(dp(20));
         bar.setPadding(dp(14), dp(12), dp(14), dp(12));
 
-        TextView header = new TextView(this);
-        header.setText("Add Text Label");
-        header.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        header.setTextColor(palette.textPrimary);
-        bar.addView(header);
+        textPromptHeader = new TextView(this);
+        textPromptHeader.setText("Add Text Label");
+        textPromptHeader.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        textPromptHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        textPromptHeader.setTextColor(palette.textPrimary);
+        bar.addView(textPromptHeader);
 
         textPromptInput = new EditText(this);
         textPromptInput.setHint("e.g. 30°, F = ma, R1");
@@ -1147,15 +1197,15 @@ public class OverlayService extends Service {
         cancelBtn.setOnClickListener(v -> dismissTextPrompt());
         actions.addView(cancelBtn);
 
-        TextView addBtn = new TextView(this);
-        addBtn.setText("Add");
-        addBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        addBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        addBtn.setTextColor(palette.activePillText);
-        addBtn.setBackground(makeRoundedBg(palette.activePillBg, dp(999), 0, 0));
-        addBtn.setPadding(dp(18), dp(8), dp(18), dp(8));
-        addBtn.setOnClickListener(v -> commitTextPrompt());
-        actions.addView(addBtn);
+        textPromptActionBtn = new TextView(this);
+        textPromptActionBtn.setText("Add");
+        textPromptActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        textPromptActionBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        textPromptActionBtn.setTextColor(palette.activePillText);
+        textPromptActionBtn.setBackground(makeRoundedBg(palette.activePillBg, dp(999), 0, 0));
+        textPromptActionBtn.setPadding(dp(18), dp(8), dp(18), dp(8));
+        textPromptActionBtn.setOnClickListener(v -> commitTextPrompt());
+        actions.addView(textPromptActionBtn);
 
         bar.addView(actions);
         return bar;
@@ -1188,12 +1238,12 @@ public class OverlayService extends Service {
         dismissBtn.setOnClickListener(v -> dismissOcrBar());
         ocrActionsRow.addView(dismissBtn);
 
-        TextView copyBtn = makeOcrActionButton("Copy Text", false);
+        TextView copyBtn = makeOcrActionButton("Copy", false);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        clp.setMarginStart(dp(8));
+        clp.setMarginStart(dp(6));
         copyBtn.setOnClickListener(v -> {
             if (!lastOcrText.isEmpty()) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1206,12 +1256,26 @@ public class OverlayService extends Service {
         });
         ocrActionsRow.addView(copyBtn, clp);
 
-        TextView replaceBtn = makeOcrActionButton("Replace Strokes", true);
+        TextView placeBtn = makeOcrActionButton("Place", false);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        plp.setMarginStart(dp(6));
+        placeBtn.setOnClickListener(v -> {
+            if (!lastOcrText.isEmpty() && sketchView != null) {
+                sketchView.placeTextAtLastInkBounds(lastOcrText);
+            }
+            dismissOcrBar();
+        });
+        ocrActionsRow.addView(placeBtn, plp);
+
+        TextView replaceBtn = makeOcrActionButton("Replace", true);
         LinearLayout.LayoutParams rplp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        rplp.setMarginStart(dp(8));
+        rplp.setMarginStart(dp(6));
         replaceBtn.setOnClickListener(v -> {
             if (!lastOcrText.isEmpty() && sketchView != null) {
                 sketchView.replacePenStrokesWithText(lastOcrText);
@@ -1425,9 +1489,30 @@ public class OverlayService extends Service {
         }
         closePopovers();
         dismissOcrBar();
+        textPromptEditMode = false;
         pendingTextWorldX = worldX;
         pendingTextWorldY = worldY;
+        if (textPromptHeader != null) textPromptHeader.setText("Add Text Label");
+        if (textPromptActionBtn != null) textPromptActionBtn.setText("Add");
         textPromptInput.setText("");
+        showTextPromptCommon();
+    }
+
+    private void showEditTextPrompt(String currentText) {
+        if (textPromptBar == null || textPromptInput == null || !overlayAdded) {
+            return;
+        }
+        closePopovers();
+        dismissOcrBar();
+        textPromptEditMode = true;
+        if (textPromptHeader != null) textPromptHeader.setText("Edit Text");
+        if (textPromptActionBtn != null) textPromptActionBtn.setText("Save");
+        textPromptInput.setText(currentText != null ? currentText : "");
+        textPromptInput.setSelection(textPromptInput.getText().length());
+        showTextPromptCommon();
+    }
+
+    private void showTextPromptCommon() {
         textPromptBar.setVisibility(View.VISIBLE);
 
         overlayParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
@@ -1450,7 +1535,9 @@ public class OverlayService extends Service {
     private void commitTextPrompt() {
         if (textPromptInput != null && sketchView != null) {
             String value = textPromptInput.getText().toString();
-            if (!value.trim().isEmpty()) {
+            if (textPromptEditMode) {
+                sketchView.editSelectedText(value);
+            } else if (!value.trim().isEmpty()) {
                 sketchView.addTextLabel(value, pendingTextWorldX, pendingTextWorldY);
             }
         }
@@ -1568,6 +1655,13 @@ public class OverlayService extends Service {
         });
         row.addView(writeTextBtn, dockItemParams(2));
 
+        lassoBtn = makeGlyph(IconGlyphView.Glyph.LASSO, "Lasso select & resize", 34);
+        lassoBtn.setOnClickListener(v -> {
+            closePopovers();
+            selectTool(SketchView.Tool.LASSO);
+        });
+        row.addView(lassoBtn, dockItemParams(2));
+
         textBtn = makeGlyph(IconGlyphView.Glyph.TEXT, "Quick text label", 34);
         textBtn.setOnClickListener(v -> {
             closePopovers();
@@ -1582,10 +1676,19 @@ public class OverlayService extends Service {
         });
         row.addView(handBtn, dockItemParams(2));
 
-        eraserBtn = makeGlyph(IconGlyphView.Glyph.ERASER, "Eraser", 34);
+        eraserBtn = makeGlyph(IconGlyphView.Glyph.ERASER, "Eraser (tap again for size/mode)", 34);
         eraserBtn.setOnClickListener(v -> {
-            closePopovers();
+            if (sketchView.getTool() == SketchView.Tool.ERASER) {
+                togglePopover(eraserPopover);
+            } else {
+                closePopovers();
+                selectTool(SketchView.Tool.ERASER);
+            }
+        });
+        eraserBtn.setOnLongClickListener(v -> {
             selectTool(SketchView.Tool.ERASER);
+            togglePopover(eraserPopover);
+            return true;
         });
         row.addView(eraserBtn, dockItemParams(2));
 
@@ -1594,7 +1697,10 @@ public class OverlayService extends Service {
         row.addView(boardsBtn, dockItemParams(2));
 
         styleDotBtn = new StyleDotView(this);
-        styleDotBtn.setOnClickListener(v -> togglePopover(stylePopover));
+        styleDotBtn.setOnClickListener(v -> {
+            colorStudioRecolorsSelection = false;
+            togglePopover(stylePopover);
+        });
         row.addView(styleDotBtn, dockItemParams(2));
 
         row.addView(makeDockDivider());
@@ -1951,10 +2057,14 @@ public class OverlayService extends Service {
         pop.setGravity(Gravity.CENTER_HORIZONTAL);
 
         colorStudio = new ColorStudioView(this, prefs, palette, sketchView.getCurrentInkColor(), color -> {
-            sketchView.setInkColor(color);
-            if (sketchView.getTool() == SketchView.Tool.ERASER
-                    || sketchView.getTool() == SketchView.Tool.HAND) {
-                selectTool(SketchView.Tool.PEN);
+            if (colorStudioRecolorsSelection && sketchView.hasSelection()) {
+                sketchView.recolorSelection(color);
+            } else {
+                sketchView.setInkColor(color);
+                if (sketchView.getTool() == SketchView.Tool.ERASER
+                        || sketchView.getTool() == SketchView.Tool.HAND) {
+                    selectTool(SketchView.Tool.PEN);
+                }
             }
             refreshStylePopoverUi();
         });
@@ -2031,6 +2141,7 @@ public class OverlayService extends Service {
         if (penBtn != null) penBtn.setActive(selected == SketchView.Tool.PEN);
         if (writeTextBtn != null) writeTextBtn.setActive(selected == SketchView.Tool.INK_TO_TEXT);
         if (highlighterBtn != null) highlighterBtn.setActive(selected == SketchView.Tool.HIGHLIGHTER);
+        if (lassoBtn != null) lassoBtn.setActive(selected == SketchView.Tool.LASSO);
         if (textBtn != null) textBtn.setActive(selected == SketchView.Tool.TEXT);
         if (handBtn != null) handBtn.setActive(selected == SketchView.Tool.HAND);
         if (eraserBtn != null) eraserBtn.setActive(selected == SketchView.Tool.ERASER);
@@ -2178,6 +2289,267 @@ public class OverlayService extends Service {
         }
     }
 
+    private LinearLayout buildEraserPopover() {
+        LinearLayout pop = new LinearLayout(this);
+        pop.setOrientation(LinearLayout.VERTICAL);
+        pop.setBackground(makeRoundedBg(palette.card, dp(20), palette.border, dp(1)));
+        pop.setElevation(dp(16));
+        pop.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Eraser");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTextColor(palette.textPrimary);
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        eraserSizeLabel = new TextView(this);
+        eraserSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        eraserSizeLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        eraserSizeLabel.setTextColor(palette.textSecondary);
+        headerRow.addView(eraserSizeLabel);
+        pop.addView(headerRow, new LinearLayout.LayoutParams(dp(256), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        eraserSizeSeek = new SeekBar(this);
+        eraserSizeSeek.setMax(BubblePrefs.MAX_ERASER_DP - BubblePrefs.MIN_ERASER_DP);
+        eraserSizeSeek.setProgress(prefs.getEraserSizeDp() - BubblePrefs.MIN_ERASER_DP);
+        eraserSizeSeek.setProgressTintList(ColorStateList.valueOf(palette.activePillBg));
+        eraserSizeSeek.setThumbTintList(ColorStateList.valueOf(palette.activePillBg));
+        eraserSizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int dpVal = BubblePrefs.MIN_ERASER_DP + progress;
+                if (eraserSizeLabel != null) eraserSizeLabel.setText(dpVal + " dp");
+                if (fromUser && sketchView != null) {
+                    sketchView.setEraserSizeDp(dpVal);
+                    prefs.setEraserSizeDp(dpVal);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(256), LinearLayout.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(4);
+        sLp.bottomMargin = dp(8);
+        pop.addView(eraserSizeSeek, sLp);
+
+        LinearLayout presetsRow = new LinearLayout(this);
+        presetsRow.setOrientation(LinearLayout.HORIZONTAL);
+        int[] presetVals = new int[] { 14, 32, 64 };
+        String[] presetNames = new String[] { "Small 14", "Med 32", "Large 64" };
+        for (int i = 0; i < presetVals.length; i++) {
+            final int val = presetVals[i];
+            TextView chip = makeChipButton(presetNames[i]);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            chip.setTextColor(palette.textPrimary);
+            chip.setBackground(makeRoundedBg(palette.elevated, dp(999), palette.border, dp(1)));
+            chip.setOnClickListener(v -> {
+                prefs.setEraserSizeDp(val);
+                sketchView.setEraserSizeDp(val);
+                refreshEraserPopoverUi();
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i < presetVals.length - 1) clp.setMarginEnd(dp(6));
+            presetsRow.addView(chip, clp);
+        }
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(dp(256), LinearLayout.LayoutParams.WRAP_CONTENT);
+        prLp.bottomMargin = dp(8);
+        pop.addView(presetsRow, prLp);
+
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        eraserAreaBtn = makeChipButton("Area");
+        eraserAreaBtn.setOnClickListener(v -> {
+            prefs.setEraserModeName(SketchView.EraserMode.AREA.name());
+            sketchView.setEraserMode(SketchView.EraserMode.AREA);
+            refreshEraserPopoverUi();
+        });
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mLp.setMarginEnd(dp(6));
+        modeRow.addView(eraserAreaBtn, mLp);
+
+        eraserStrokeBtn = makeChipButton("Stroke");
+        eraserStrokeBtn.setOnClickListener(v -> {
+            prefs.setEraserModeName(SketchView.EraserMode.STROKE.name());
+            sketchView.setEraserMode(SketchView.EraserMode.STROKE);
+            refreshEraserPopoverUi();
+        });
+        modeRow.addView(eraserStrokeBtn);
+
+        modeRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView clearBtn = makeChipButton("Clear");
+        clearBtn.setTextColor(palette.dangerText);
+        clearBtn.setBackground(makeRoundedBg(palette.dangerBg, dp(999), 0, 0));
+        clearBtn.setOnClickListener(v -> {
+            sketchView.clearCanvas();
+            closePopovers();
+        });
+        modeRow.addView(clearBtn);
+        pop.addView(modeRow, new LinearLayout.LayoutParams(dp(256), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        refreshEraserPopoverUi();
+        return pop;
+    }
+
+    private void refreshEraserPopoverUi() {
+        if (sketchView == null) return;
+        int curDp = Math.round(sketchView.getEraserSizeDp());
+        if (eraserSizeLabel != null) eraserSizeLabel.setText(curDp + " dp");
+        if (eraserSizeSeek != null) {
+            int p = Math.max(0, Math.min(eraserSizeSeek.getMax(), curDp - BubblePrefs.MIN_ERASER_DP));
+            if (eraserSizeSeek.getProgress() != p) eraserSizeSeek.setProgress(p);
+        }
+        boolean isArea = sketchView.getEraserMode() == SketchView.EraserMode.AREA;
+        if (eraserAreaBtn != null) {
+            eraserAreaBtn.setTextColor(isArea ? palette.activePillText : palette.textPrimary);
+            eraserAreaBtn.setBackground(makeRoundedBg(isArea ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (eraserStrokeBtn != null) {
+            eraserStrokeBtn.setTextColor(!isArea ? palette.activePillText : palette.textPrimary);
+            eraserStrokeBtn.setBackground(makeRoundedBg(!isArea ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+    }
+
+    private void updateSelectionPill(SketchView.SelectionKind kind, RectF screenBounds) {
+        if (selectionPill == null) return;
+        if (kind == SketchView.SelectionKind.NONE || screenBounds == null) {
+            selectionPill.setVisibility(View.GONE);
+            return;
+        }
+        selectionPill.removeAllViews();
+        if (kind == SketchView.SelectionKind.TEXT_BLOCK) {
+            selectionPill.addView(makeSelAction("Edit", () -> showEditTextPrompt(sketchView.getSelectedTextValue())));
+            selectionPill.addView(makeSelAction("Color", () -> {
+                colorStudioRecolorsSelection = true;
+                togglePopover(stylePopover);
+            }));
+            selectionPill.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            selectionPill.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+        } else if (kind == SketchView.SelectionKind.STICKER) {
+            selectionPill.addView(makeSelAction("0.75×", () -> sketchView.scaleSelectionWithUndo(0.75f)));
+            selectionPill.addView(makeSelAction("1.25×", () -> sketchView.scaleSelectionWithUndo(1.25f)));
+            selectionPill.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            selectionPill.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+        } else if (kind == SketchView.SelectionKind.LASSO) {
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(makeSelAction("0.75×", () -> sketchView.scaleSelectionWithUndo(0.75f)));
+            row.addView(makeSelAction("1.25×", () -> sketchView.scaleSelectionWithUndo(1.25f)));
+            row.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            row.addView(makeSelAction("Recolor", () -> {
+                colorStudioRecolorsSelection = true;
+                togglePopover(stylePopover);
+            }));
+            row.addView(makeSelAction("To Text", this::convertLassoToText));
+            row.addView(makeSelAction("Sticker", this::saveLassoAsSticker));
+            row.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+            hsv.addView(row);
+            selectionPill.addView(hsv);
+        }
+
+        Rect screen = getScreenBounds();
+        selectionPill.setVisibility(View.VISIBLE);
+        selectionPill.measure(
+                View.MeasureSpec.makeMeasureSpec(Math.max(1, screen.width() - dp(16)), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int pw = Math.min(selectionPill.getMeasuredWidth(), screen.width() - dp(16));
+        int ph = selectionPill.getMeasuredHeight();
+        int x = Math.round(screenBounds.centerX() - pw * 0.5f);
+        int y = Math.round(screenBounds.top - ph - dp(12));
+        if (y < safeInsets.top + dp(12)) y = Math.round(screenBounds.bottom + dp(12));
+        x = clamp(x, safeInsets.left + dp(8), Math.max(safeInsets.left + dp(8), screen.width() - pw - safeInsets.right - dp(8)));
+        y = clamp(y, safeInsets.top + dp(8), Math.max(safeInsets.top + dp(8), screen.height() - ph - safeInsets.bottom - dp(8)));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) selectionPill.getLayoutParams();
+        lp.leftMargin = x;
+        lp.topMargin = y;
+        selectionPill.setLayoutParams(lp);
+    }
+
+    private TextView makeSelAction(String label, Runnable action) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setTextColor(palette.textPrimary);
+        tv.setBackground(makeRoundedBg(palette.elevated, dp(999), palette.border, dp(1)));
+        tv.setPadding(dp(9), dp(5), dp(9), dp(5));
+        tv.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMarginEnd(dp(4));
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private TextView makeSelDanger(String label, Runnable action) {
+        TextView tv = makeSelAction(label, action);
+        tv.setTextColor(palette.dangerText);
+        tv.setBackground(makeRoundedBg(palette.dangerBg, dp(999), 0, 0));
+        return tv;
+    }
+
+    private void convertLassoToText() {
+        List<HandwritingEngine.LineChunk> chunks = sketchView != null
+                ? sketchView.buildSelectedInkChunks() : null;
+        if (chunks == null || chunks.isEmpty()) {
+            Toast.makeText(this, "No handwritten strokes in selection", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Converting selection…", Toast.LENGTH_SHORT).show();
+        HandwritingEngine.recognizeLines(this, chunks, "", prefs.isOfflineMode(),
+                new HandwritingEngine.Callback() {
+                    @Override
+                    public void onDownloading(String statusMessage) {
+                        handler.post(() -> Toast.makeText(OverlayService.this, statusMessage, Toast.LENGTH_SHORT).show());
+                    }
+
+                    @Override
+                    public void onResult(String recognizedText) {
+                        handler.post(() -> {
+                            if (sketchView != null) {
+                                sketchView.replaceSelectedStrokesWithText(recognizedText);
+                            }
+                            Toast.makeText(OverlayService.this, "Converted in place", Toast.LENGTH_SHORT).show();
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        handler.post(() -> Toast.makeText(OverlayService.this, message, Toast.LENGTH_LONG).show());
+                    }
+                });
+    }
+
+    private void saveLassoAsSticker() {
+        if (sketchView == null) return;
+        Bitmap cutout = sketchView.renderSelectionAsStickerBitmap();
+        if (cutout == null) {
+            Toast.makeText(this, "Selection is empty", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new Thread(() -> {
+            try {
+                StickerStore.StickerPack pack = StickerStore.getOrCreateDefaultCustomPack(getApplicationContext());
+                StickerStore.StickerItemMeta saved = StickerStore.saveBitmapAsSticker(
+                        getApplicationContext(), pack.id, "Cutout", cutout);
+                handler.post(() -> Toast.makeText(OverlayService.this,
+                        saved != null ? "Saved to " + pack.name : "Could not save sticker",
+                        Toast.LENGTH_SHORT).show());
+            } finally {
+                if (!cutout.isRecycled()) cutout.recycle();
+            }
+        }).start();
+    }
+
     private void togglePopover(LinearLayout target) {
         if (target == null) {
             return;
@@ -2190,6 +2562,9 @@ public class OverlayService extends Service {
             }
             if (target == inkToTextPopover) {
                 refreshPackStatusUi();
+            }
+            if (target == eraserPopover) {
+                refreshEraserPopoverUi();
             }
             refreshEngineMenusUi();
             refreshBoardsPopoverUi();
@@ -2215,6 +2590,7 @@ public class OverlayService extends Service {
         if (penPopover != null) penPopover.setVisibility(View.GONE);
         if (hlPopover != null) hlPopover.setVisibility(View.GONE);
         if (inkToTextPopover != null) inkToTextPopover.setVisibility(View.GONE);
+        if (eraserPopover != null) eraserPopover.setVisibility(View.GONE);
         if (shapesPopover != null) shapesPopover.setVisibility(View.GONE);
         if (boardsPopover != null) boardsPopover.setVisibility(View.GONE);
         if (stylePopover != null) stylePopover.setVisibility(View.GONE);
@@ -2224,6 +2600,7 @@ public class OverlayService extends Service {
         return (penPopover != null && penPopover.getVisibility() == View.VISIBLE)
                 || (hlPopover != null && hlPopover.getVisibility() == View.VISIBLE)
                 || (inkToTextPopover != null && inkToTextPopover.getVisibility() == View.VISIBLE)
+                || (eraserPopover != null && eraserPopover.getVisibility() == View.VISIBLE)
                 || (shapesPopover != null && shapesPopover.getVisibility() == View.VISIBLE)
                 || (boardsPopover != null && boardsPopover.getVisibility() == View.VISIBLE)
                 || (stylePopover != null && stylePopover.getVisibility() == View.VISIBLE);
@@ -2232,6 +2609,7 @@ public class OverlayService extends Service {
     private void applyDockPlacement() {
         if (dockContainer == null || dockPill == null
                 || penPopover == null || hlPopover == null || inkToTextPopover == null
+                || eraserPopover == null
                 || shapesPopover == null || boardsPopover == null || stylePopover == null) {
             return;
         }
@@ -2287,6 +2665,7 @@ public class OverlayService extends Service {
         dockContainer.addView(penPopover, popoverLayoutParams());
         dockContainer.addView(hlPopover, popoverLayoutParams());
         dockContainer.addView(inkToTextPopover, popoverLayoutParams());
+        dockContainer.addView(eraserPopover, popoverLayoutParams());
         dockContainer.addView(shapesPopover, popoverLayoutParams());
         dockContainer.addView(boardsPopover, popoverLayoutParams());
         dockContainer.addView(stylePopover, popoverLayoutParams());

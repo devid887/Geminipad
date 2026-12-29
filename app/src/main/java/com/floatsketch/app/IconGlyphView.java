@@ -51,7 +51,9 @@ public class IconGlyphView extends View {
         PALETTE,
         SUN_MOON,
         LIBRARY,
-        STUDIO
+        STUDIO,
+        LASSO,
+        STICKER
     }
 
     public static final int ACCENT_CHAMPAGNE = ThemePalette.CHAMPAGNE;
@@ -264,6 +266,8 @@ public class IconGlyphView extends View {
             case SUN_MOON: drawSunMoon(canvas, cx, cy, u); break;
             case LIBRARY: drawLibrary(canvas, cx, cy, u); break;
             case STUDIO: drawStudio(canvas, cx, cy, u); break;
+            case LASSO: drawLasso(canvas, cx, cy, u); break;
+            case STICKER: drawSticker(canvas, cx, cy, u); break;
         }
     }
 
@@ -581,6 +585,31 @@ public class IconGlyphView extends View {
         path.quadTo(cx + u * 0.54f, cy + u * 0.22f, cx - u * 0.34f, cy + u * 0.44f);
         canvas.drawPath(path, strokePaint);
         canvas.drawLine(cx - u * 0.72f, cy + u * 0.76f, cx + u * 0.44f, cy - u * 0.46f, strokePaint);
+    }
+
+    private void drawLasso(Canvas canvas, float cx, float cy, float u) {
+        // Minimal dashed oval loop with knot tail
+        android.graphics.DashPathEffect dash = new android.graphics.DashPathEffect(
+                new float[] { dp(2.4f), dp(2.2f) }, 0f);
+        strokePaint.setPathEffect(dash);
+        rect.set(cx - u * 0.76f, cy - u * 0.62f, cx + u * 0.76f, cy + u * 0.46f);
+        canvas.drawOval(rect, strokePaint);
+        strokePaint.setPathEffect(null);
+        canvas.drawCircle(cx - u * 0.16f, cy + u * 0.48f, dp(1.5f), fillPaint);
+        path.reset();
+        path.moveTo(cx - u * 0.16f, cy + u * 0.48f);
+        path.quadTo(cx + u * 0.14f, cy + u * 0.78f, cx + u * 0.48f, cy + u * 0.78f);
+        canvas.drawPath(path, strokePaint);
+    }
+
+    private void drawSticker(Canvas canvas, float cx, float cy, float u) {
+        // Smiling minimalist badge circle
+        canvas.drawCircle(cx, cy, u * 0.76f, strokePaint);
+        canvas.drawCircle(cx - u * 0.26f, cy - u * 0.18f, dp(1.3f), fillPaint);
+        canvas.drawCircle(cx + u * 0.26f, cy - u * 0.18f, dp(1.3f), fillPaint);
+        path.reset();
+        path.addArc(cx - u * 0.38f, cy - u * 0.16f, cx + u * 0.38f, cy + u * 0.44f, 18f, 144f);
+        canvas.drawPath(path, strokePaint);
     }
 
     private float dp(float value) {

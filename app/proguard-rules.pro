@@ -25,6 +25,7 @@
 -keepclassmembers enum com.floatsketch.app.SketchView$Tool { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$PenEngine { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$HighlighterEngine { *; }
+-keepclassmembers enum com.floatsketch.app.SketchView$EraserMode { *; }
 
 # Keep ML Kit Digital Ink Recognition & GMS Tasks runtime classes
 -keep class com.google.mlkit.** { *; }

@@ -7,10 +7,13 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.pdf.PdfDocument;
@@ -23,14 +26,19 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -56,18 +64,21 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FloatSketch v5.0.1 Permanent PDF Reader & Annotator:
+ * FloatSketch v5.0.3 Permanent PDF Reader & Annotator:
  * - Reads locally imported PDFs from LibraryStore (filesDir/pdfs/<uuid>.pdf)
- * - Auto-saves all annotations (strokes, highlights, notes) to <uuid>_annotations.json
+ * - Auto-saves all annotations (strokes, highlights, movable text blocks, stickers/GIFs) to <uuid>_annotations.json
  * - Restores lastPageIndex, bookmarks, and inserted blank scratchpad note pages
  * - Visual Page Sorter Grid with Bookmarks Only filter & Insert Blank Note Page
  * - Sepia / Warm Tint reading comfort glaze, Read vs. Annotate mode toggle
- * - Active Ink-to-Text (A✎) mode with Pack Manager & Convert Whole Page
+ * - Active Ink-to-Text (A✎) mode placing text in-place at exact ink bounds
+ * - Full Eraser Popover (Area/Stroke, 8-90dp slider, S/M/L presets, Clear Page)
+ * - Lasso Select/Move/Resize/Recolor/To-Text/Save-as-Sticker/Delete & WhatsApp-style Sticker/GIF drawer
  * - Fixed Export Annotated PDF (to Documents/FloatSketch/<title>_annotated.pdf) + Share PDF
  */
 public class PdfAnnotatorActivity extends Activity {
 
     public static final String EXTRA_PDF_ID = "extra_pdf_id";
+    private static final int REQ_PICK_STICKER = 3022;
     private static final int WARM_TINT_COLOR = 0x28FBECDC;
 
     private static final class VirtualPage {
@@ -121,7 +132,22 @@ public class PdfAnnotatorActivity extends Activity {
     private TextView readModePill;
     private TextView convertNowPill;
     private ColorStudioView colorStudio;
+    private boolean colorStudioRecolorsSelection = false;
     private LinearLayout inkToTextMenu;
+    private LinearLayout eraserMenu;
+    private SeekBar eraserSizeSeek;
+    private TextView eraserSizeLabel;
+    private TextView eraserAreaBtn;
+    private TextView eraserStrokeBtn;
+    private StickerDrawerView stickerDrawer;
+    private String pendingStickerPackId;
+    private LinearLayout selectionPill;
+    private LinearLayout textPromptBar;
+    private EditText textPromptInput;
+    private TextView textPromptActionBtn;
+    private boolean textPromptEditMode = false;
+    private float pendingTextX;
+    private float pendingTextY;
     private TextView packStatusPill;
     private LinearLayout ocrBar;
     private TextView ocrTextView;
@@ -134,6 +160,9 @@ public class PdfAnnotatorActivity extends Activity {
     private IconGlyphView inkToTextBtn;
     private IconGlyphView hlBtn;
     private IconGlyphView underlineBtn;
+    private IconGlyphView lassoBtn;
+    private IconGlyphView textBtn;
+    private IconGlyphView stickerBtn;
     private IconGlyphView eraserBtn;
     private IconGlyphView undoBtn;
     private IconGlyphView redoBtn;
@@ -180,20 +209,74 @@ public class PdfAnnotatorActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (sketchView != null) sketchView.resumeAnimations();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
-        if (sketchView != null) sketchView.cancelPendingInkFlush();
+        if (sketchView != null) {
+            sketchView.cancelPendingInkFlush();
+            sketchView.pauseAnimations();
+        }
         handler.removeCallbacks(autoSaveRunnable);
         saveAllSync();
     }
 
     @Override
     protected void onDestroy() {
-        if (sketchView != null) sketchView.cancelPendingInkFlush();
+        if (sketchView != null) {
+            sketchView.cancelPendingInkFlush();
+            sketchView.pauseAnimations();
+        }
         handler.removeCallbacksAndMessages(null);
         closePdfResources();
         ioExecutor.shutdown();
         super.onDestroy();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_STICKER && resultCode == RESULT_OK && data != null) {
+            final String targetPack = pendingStickerPackId != null
+                    ? pendingStickerPackId
+                    : StickerStore.getOrCreateDefaultCustomPack(this).id;
+            List<Uri> uris = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (uris.isEmpty()) return;
+            ioExecutor.execute(() -> {
+                int added = 0;
+                for (Uri uri : uris) {
+                    String name = queryDisplayName(uri);
+                    if (StickerStore.importStickerFromUri(getApplicationContext(), targetPack, uri, name) != null) {
+                        added++;
+                    }
+                }
+                final int count = added;
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (stickerDrawer != null) {
+                        stickerDrawer.selectPack(targetPack);
+                        stickerDrawer.setVisibility(View.VISIBLE);
+                    }
+                    Toast.makeText(this, count > 0
+                            ? "Added " + count + " sticker(s)"
+                            : "Could not import selected image", Toast.LENGTH_SHORT).show();
+                });
+            });
+        }
     }
 
     @Override
@@ -203,12 +286,20 @@ public class PdfAnnotatorActivity extends Activity {
             pageGridOverlay.setVisibility(View.GONE);
             return;
         }
+        if (textPromptBar != null && textPromptBar.getVisibility() == View.VISIBLE) {
+            hideTextPrompt();
+            return;
+        }
         if (ocrBar != null && ocrBar.getVisibility() == View.VISIBLE) {
             ocrBar.setVisibility(View.GONE);
             return;
         }
-        if (colorStudio.getVisibility() == View.VISIBLE || inkToTextMenu.getVisibility() == View.VISIBLE) {
+        if (isAnyPopoverOpen()) {
             closePopovers();
+            return;
+        }
+        if (sketchView != null && sketchView.hasSelection()) {
+            sketchView.clearSelection();
             return;
         }
         saveAllSync();
@@ -318,6 +409,8 @@ public class PdfAnnotatorActivity extends Activity {
         sketchView.setPdfPageMode(true);
         sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
         sketchView.setHighlighterEngine(SketchView.HighlighterEngine.CHISEL);
+        sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
+        sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setInkColor(ThemePalette.ESPRESSO);
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
@@ -325,6 +418,9 @@ public class PdfAnnotatorActivity extends Activity {
             if (redoBtn != null) { redoBtn.setEnabled(canRedo); redoBtn.setAlpha(canRedo ? 1f : 0.35f); }
         });
         sketchView.setOnContentChangedListener(this::scheduleAutoSave);
+        sketchView.setOnTextPlaceRequestListener(this::showTextPrompt);
+        sketchView.setOnTextEditRequestListener(this::showEditTextPrompt);
+        sketchView.setOnSelectionListener(this::updateSelectionPill);
         sketchView.setOnInkBufferListener(new SketchView.OnInkBufferListener() {
             @Override
             public void onInkBufferUpdated(boolean hasBuffer) {
@@ -340,6 +436,17 @@ public class PdfAnnotatorActivity extends Activity {
         });
         stage.addView(sketchView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        selectionPill = new LinearLayout(this);
+        selectionPill.setOrientation(LinearLayout.HORIZONTAL);
+        selectionPill.setGravity(Gravity.CENTER_VERTICAL);
+        selectionPill.setBackground(makeRounded(palette.card, dp(999), palette.border, dp(1)));
+        selectionPill.setElevation(dp(16));
+        selectionPill.setPadding(dp(6), dp(5), dp(6), dp(5));
+        selectionPill.setVisibility(View.GONE);
+        stage.addView(selectionPill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
 
         convertNowPill = new TextView(this);
         convertNowPill.setText("✓ Convert");
@@ -358,7 +465,11 @@ public class PdfAnnotatorActivity extends Activity {
         stage.addView(convertNowPill, cp);
 
         colorStudio = new ColorStudioView(this, prefs, palette, sketchView.getCurrentInkColor(), col -> {
-            sketchView.setInkColor(col);
+            if (colorStudioRecolorsSelection && sketchView.hasSelection()) {
+                sketchView.recolorSelection(col);
+            } else {
+                sketchView.setInkColor(col);
+            }
             updateColorDot();
         });
         colorStudio.setVisibility(View.GONE);
@@ -367,6 +478,44 @@ public class PdfAnnotatorActivity extends Activity {
         inkToTextMenu = buildInkToTextMenu();
         inkToTextMenu.setVisibility(View.GONE);
         stage.addView(inkToTextMenu, bottomPopoverLp());
+
+        eraserMenu = buildEraserMenu();
+        eraserMenu.setVisibility(View.GONE);
+        stage.addView(eraserMenu, bottomPopoverLp());
+
+        stickerDrawer = new StickerDrawerView(this, palette, new StickerDrawerView.Listener() {
+            @Override
+            public void onStickerSelected(StickerStore.StickerItemMeta item) {
+                readMode = false;
+                sketchView.addStickerAtCenter(item.path);
+                StickerStore.recordRecent(PdfAnnotatorActivity.this, item.path);
+                stickerDrawer.setVisibility(View.GONE);
+                refreshToolbarState();
+            }
+
+            @Override
+            public void onRequestAddMedia(String targetPackId) {
+                launchStickerPicker(targetPackId);
+            }
+
+            @Override
+            public void onCloseRequested() {
+                stickerDrawer.setVisibility(View.GONE);
+            }
+        });
+        stickerDrawer.setVisibility(View.GONE);
+        FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM);
+        sdLp.setMargins(dp(10), 0, dp(10), dp(8));
+        stage.addView(stickerDrawer, sdLp);
+
+        textPromptBar = buildTextPromptBar();
+        textPromptBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        tpLp.setMargins(dp(20), 0, dp(20), 0);
+        stage.addView(textPromptBar, tpLp);
 
         ocrBar = buildOcrBar();
         ocrBar.setVisibility(View.GONE);
@@ -416,15 +565,46 @@ public class PdfAnnotatorActivity extends Activity {
                 SketchView.HighlighterEngine.STRAIGHT_UNDERLINE));
         row.addView(underlineBtn, gap(3));
 
-        eraserBtn = makeIcon(IconGlyphView.Glyph.ERASER, "Eraser", 34);
-        eraserBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.ERASER, null));
+        lassoBtn = makeIcon(IconGlyphView.Glyph.LASSO, "Lasso select & resize", 34);
+        lassoBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.LASSO, null));
+        row.addView(lassoBtn, gap(3));
+
+        textBtn = makeIcon(IconGlyphView.Glyph.TEXT, "Text label", 34);
+        textBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.TEXT, null));
+        row.addView(textBtn, gap(3));
+
+        stickerBtn = makeIcon(IconGlyphView.Glyph.STICKER, "Stickers & GIFs", 34);
+        stickerBtn.setOnClickListener(v -> {
+            readMode = false;
+            stickerDrawer.refresh();
+            togglePopover(stickerDrawer);
+            refreshToolbarState();
+        });
+        row.addView(stickerBtn, gap(3));
+
+        eraserBtn = makeIcon(IconGlyphView.Glyph.ERASER, "Eraser (tap again for size/mode)", 34);
+        eraserBtn.setOnClickListener(v -> {
+            if (!readMode && sketchView.getTool() == SketchView.Tool.ERASER) {
+                togglePopover(eraserMenu);
+            } else {
+                selectAnnotateTool(SketchView.Tool.ERASER, null);
+            }
+        });
+        eraserBtn.setOnLongClickListener(v -> {
+            selectAnnotateTool(SketchView.Tool.ERASER, null);
+            togglePopover(eraserMenu);
+            return true;
+        });
         row.addView(eraserBtn, gap(3));
 
         FrameLayout colorWrap = new FrameLayout(this);
         colorWrap.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
         colorDot = new View(this);
         colorWrap.addView(colorDot, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        colorWrap.setOnClickListener(v -> togglePopover(colorStudio));
+        colorWrap.setOnClickListener(v -> {
+            colorStudioRecolorsSelection = false;
+            togglePopover(colorStudio);
+        });
         row.addView(colorWrap, gap(3));
 
         undoBtn = makeIcon(IconGlyphView.Glyph.UNDO, "Undo", 32);
@@ -640,7 +820,7 @@ public class PdfAnnotatorActivity extends Activity {
         TextView place = makePill("Place on Page", true);
         place.setOnClickListener(v -> {
             if (!lastOcrText.isEmpty()) {
-                sketchView.addTextLabel(lastOcrText, dp(24), dp(48));
+                sketchView.placeTextAtLastInkBounds(lastOcrText);
             }
             ocrBar.setVisibility(View.GONE);
         });
@@ -1156,11 +1336,368 @@ public class PdfAnnotatorActivity extends Activity {
         refreshToolbarState();
     }
 
+    private LinearLayout buildEraserMenu() {
+        LinearLayout pop = new LinearLayout(this);
+        pop.setOrientation(LinearLayout.VERTICAL);
+        pop.setBackground(makeRounded(palette.card, dp(18), palette.border, dp(1)));
+        pop.setElevation(dp(14));
+        pop.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Eraser");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTextColor(palette.textPrimary);
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        eraserSizeLabel = new TextView(this);
+        eraserSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        eraserSizeLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        eraserSizeLabel.setTextColor(palette.textSecondary);
+        headerRow.addView(eraserSizeLabel);
+        pop.addView(headerRow, new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        eraserSizeSeek = new SeekBar(this);
+        eraserSizeSeek.setMax(BubblePrefs.MAX_ERASER_DP - BubblePrefs.MIN_ERASER_DP);
+        eraserSizeSeek.setProgress(prefs.getEraserSizeDp() - BubblePrefs.MIN_ERASER_DP);
+        eraserSizeSeek.setProgressTintList(ColorStateList.valueOf(palette.activePillBg));
+        eraserSizeSeek.setThumbTintList(ColorStateList.valueOf(palette.activePillBg));
+        eraserSizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int dpVal = BubblePrefs.MIN_ERASER_DP + progress;
+                if (eraserSizeLabel != null) eraserSizeLabel.setText(dpVal + " dp");
+                if (fromUser && sketchView != null) {
+                    sketchView.setEraserSizeDp(dpVal);
+                    prefs.setEraserSizeDp(dpVal);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(4);
+        sLp.bottomMargin = dp(8);
+        pop.addView(eraserSizeSeek, sLp);
+
+        LinearLayout presetsRow = new LinearLayout(this);
+        presetsRow.setOrientation(LinearLayout.HORIZONTAL);
+        presetsRow.setGravity(Gravity.CENTER_VERTICAL);
+        int[] presetVals = new int[] { 14, 32, 64 };
+        String[] presetNames = new String[] { "Small 14dp", "Med 32dp", "Large 64dp" };
+        for (int i = 0; i < presetVals.length; i++) {
+            final int val = presetVals[i];
+            TextView chip = makePill(presetNames[i], false);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            chip.setPadding(dp(10), dp(6), dp(10), dp(6));
+            chip.setOnClickListener(v -> {
+                prefs.setEraserSizeDp(val);
+                sketchView.setEraserSizeDp(val);
+                refreshEraserMenuUi();
+            });
+            presetsRow.addView(chip, gap(6));
+        }
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT);
+        prLp.bottomMargin = dp(8);
+        pop.addView(presetsRow, prLp);
+
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        eraserAreaBtn = makePill("Area", false);
+        eraserAreaBtn.setOnClickListener(v -> {
+            prefs.setEraserModeName(SketchView.EraserMode.AREA.name());
+            sketchView.setEraserMode(SketchView.EraserMode.AREA);
+            refreshEraserMenuUi();
+        });
+        modeRow.addView(eraserAreaBtn, gap(6));
+
+        eraserStrokeBtn = makePill("Stroke", false);
+        eraserStrokeBtn.setOnClickListener(v -> {
+            prefs.setEraserModeName(SketchView.EraserMode.STROKE.name());
+            sketchView.setEraserMode(SketchView.EraserMode.STROKE);
+            refreshEraserMenuUi();
+        });
+        modeRow.addView(eraserStrokeBtn, gap(6));
+
+        modeRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView clearBtn = makePill("Clear Page", false);
+        clearBtn.setTextColor(palette.dangerText);
+        clearBtn.setBackground(makeRounded(palette.dangerBg, dp(999), 0, 0));
+        clearBtn.setOnClickListener(v -> {
+            sketchView.clearCanvas();
+            closePopovers();
+        });
+        modeRow.addView(clearBtn);
+        pop.addView(modeRow, new LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        refreshEraserMenuUi();
+        return pop;
+    }
+
+    private void refreshEraserMenuUi() {
+        if (sketchView == null) return;
+        int curDp = Math.round(sketchView.getEraserSizeDp());
+        if (eraserSizeLabel != null) eraserSizeLabel.setText(curDp + " dp");
+        if (eraserSizeSeek != null) {
+            int p = Math.max(0, Math.min(eraserSizeSeek.getMax(), curDp - BubblePrefs.MIN_ERASER_DP));
+            if (eraserSizeSeek.getProgress() != p) eraserSizeSeek.setProgress(p);
+        }
+        boolean isArea = sketchView.getEraserMode() == SketchView.EraserMode.AREA;
+        if (eraserAreaBtn != null) {
+            eraserAreaBtn.setTextColor(isArea ? palette.activePillText : palette.textPrimary);
+            eraserAreaBtn.setBackground(makeRounded(isArea ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (eraserStrokeBtn != null) {
+            eraserStrokeBtn.setTextColor(!isArea ? palette.activePillText : palette.textPrimary);
+            eraserStrokeBtn.setBackground(makeRounded(!isArea ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+    }
+
+    private LinearLayout buildTextPromptBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setBackground(makeRounded(palette.card, dp(20), palette.border, dp(1)));
+        bar.setElevation(dp(18));
+        bar.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        textPromptInput = new EditText(this);
+        textPromptInput.setHint("Type label…");
+        textPromptInput.setTextColor(palette.textPrimary);
+        textPromptInput.setHintTextColor(palette.textSecondary);
+        textPromptInput.setSingleLine(true);
+        textPromptInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        textPromptInput.setBackground(makeRounded(palette.elevated, dp(12), palette.border, dp(1)));
+        textPromptInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        bar.addView(textPromptInput);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(8);
+
+        TextView cancel = makePill("Cancel", false);
+        cancel.setOnClickListener(v -> hideTextPrompt());
+        actions.addView(cancel, gap(6));
+
+        textPromptActionBtn = makePill("Add", true);
+        textPromptActionBtn.setOnClickListener(v -> {
+            String txt = textPromptInput.getText().toString();
+            if (textPromptEditMode) {
+                sketchView.editSelectedText(txt);
+            } else if (!txt.trim().isEmpty()) {
+                sketchView.addTextLabel(txt, pendingTextX, pendingTextY);
+            }
+            hideTextPrompt();
+        });
+        actions.addView(textPromptActionBtn);
+        bar.addView(actions, alp);
+        return bar;
+    }
+
+    private void showTextPrompt(float wx, float wy) {
+        closePopovers();
+        textPromptEditMode = false;
+        pendingTextX = wx;
+        pendingTextY = wy;
+        textPromptInput.setText("");
+        if (textPromptActionBtn != null) textPromptActionBtn.setText("Add");
+        textPromptBar.setVisibility(View.VISIBLE);
+        textPromptInput.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(textPromptInput, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void showEditTextPrompt(String currentText) {
+        closePopovers();
+        textPromptEditMode = true;
+        textPromptInput.setText(currentText != null ? currentText : "");
+        textPromptInput.setSelection(textPromptInput.getText().length());
+        if (textPromptActionBtn != null) textPromptActionBtn.setText("Save");
+        textPromptBar.setVisibility(View.VISIBLE);
+        textPromptInput.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(textPromptInput, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void hideTextPrompt() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(textPromptInput.getWindowToken(), 0);
+        textPromptBar.setVisibility(View.GONE);
+    }
+
+    private void updateSelectionPill(SketchView.SelectionKind kind, RectF screenBounds) {
+        if (selectionPill == null) return;
+        if (kind == SketchView.SelectionKind.NONE || screenBounds == null) {
+            selectionPill.setVisibility(View.GONE);
+            return;
+        }
+        selectionPill.removeAllViews();
+        if (kind == SketchView.SelectionKind.TEXT_BLOCK) {
+            selectionPill.addView(makeSelAction("Edit", () -> showEditTextPrompt(sketchView.getSelectedTextValue())));
+            selectionPill.addView(makeSelAction("Color", () -> {
+                colorStudioRecolorsSelection = true;
+                togglePopover(colorStudio);
+            }));
+            selectionPill.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            selectionPill.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+        } else if (kind == SketchView.SelectionKind.STICKER) {
+            selectionPill.addView(makeSelAction("0.75×", () -> sketchView.scaleSelectionWithUndo(0.75f)));
+            selectionPill.addView(makeSelAction("1.25×", () -> sketchView.scaleSelectionWithUndo(1.25f)));
+            selectionPill.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            selectionPill.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+        } else if (kind == SketchView.SelectionKind.LASSO) {
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(makeSelAction("0.75×", () -> sketchView.scaleSelectionWithUndo(0.75f)));
+            row.addView(makeSelAction("1.25×", () -> sketchView.scaleSelectionWithUndo(1.25f)));
+            row.addView(makeSelAction("Duplicate", () -> sketchView.duplicateSelection()));
+            row.addView(makeSelAction("Recolor", () -> {
+                colorStudioRecolorsSelection = true;
+                togglePopover(colorStudio);
+            }));
+            row.addView(makeSelAction("To Text", this::convertLassoToText));
+            row.addView(makeSelAction("Sticker", this::saveLassoAsSticker));
+            row.addView(makeSelDanger("Delete", () -> sketchView.deleteSelection()));
+            hsv.addView(row);
+            selectionPill.addView(hsv);
+        }
+
+        selectionPill.setVisibility(View.VISIBLE);
+        selectionPill.measure(
+                View.MeasureSpec.makeMeasureSpec(Math.max(1, getResources().getDisplayMetrics().widthPixels - dp(16)), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int pw = Math.min(selectionPill.getMeasuredWidth(), getResources().getDisplayMetrics().widthPixels - dp(16));
+        int ph = selectionPill.getMeasuredHeight();
+        int parentW = ((View) selectionPill.getParent()).getWidth();
+        int parentH = ((View) selectionPill.getParent()).getHeight();
+        int x = Math.round(screenBounds.centerX() - pw * 0.5f);
+        int y = Math.round(screenBounds.top - ph - dp(12));
+        if (y < dp(8)) y = Math.round(screenBounds.bottom + dp(12));
+        if (parentW > 0) x = Math.max(dp(8), Math.min(parentW - pw - dp(8), x));
+        if (parentH > 0) y = Math.max(dp(8), Math.min(parentH - ph - dp(8), y));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) selectionPill.getLayoutParams();
+        lp.leftMargin = x;
+        lp.topMargin = y;
+        selectionPill.setLayoutParams(lp);
+    }
+
+    private TextView makeSelAction(String label, Runnable action) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setTextColor(palette.textPrimary);
+        tv.setBackground(makeRounded(palette.elevated, dp(999), palette.border, dp(1)));
+        tv.setPadding(dp(9), dp(5), dp(9), dp(5));
+        tv.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMarginEnd(dp(4));
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private TextView makeSelDanger(String label, Runnable action) {
+        TextView tv = makeSelAction(label, action);
+        tv.setTextColor(palette.dangerText);
+        tv.setBackground(makeRounded(palette.dangerBg, dp(999), 0, 0));
+        return tv;
+    }
+
+    private void convertLassoToText() {
+        List<HandwritingEngine.LineChunk> chunks = sketchView.buildSelectedInkChunks();
+        if (chunks.isEmpty()) {
+            Toast.makeText(this, "No handwritten strokes in selection", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Converting selection…", Toast.LENGTH_SHORT).show();
+        HandwritingEngine.recognizeLines(this, chunks, "", prefs.isOfflineMode(),
+                new HandwritingEngine.Callback() {
+                    @Override
+                    public void onDownloading(String statusMessage) {
+                        runOnUiThread(() -> Toast.makeText(PdfAnnotatorActivity.this, statusMessage, Toast.LENGTH_SHORT).show());
+                    }
+
+                    @Override
+                    public void onResult(String recognizedText) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            sketchView.replaceSelectedStrokesWithText(recognizedText);
+                            Toast.makeText(PdfAnnotatorActivity.this, "Converted in place", Toast.LENGTH_SHORT).show();
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        runOnUiThread(() -> Toast.makeText(PdfAnnotatorActivity.this, message, Toast.LENGTH_LONG).show());
+                    }
+                });
+    }
+
+    private void saveLassoAsSticker() {
+        Bitmap cutout = sketchView.renderSelectionAsStickerBitmap();
+        if (cutout == null) {
+            Toast.makeText(this, "Selection is empty", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                StickerStore.StickerPack pack = StickerStore.getOrCreateDefaultCustomPack(getApplicationContext());
+                StickerStore.StickerItemMeta saved = StickerStore.saveBitmapAsSticker(
+                        getApplicationContext(), pack.id, "Cutout", cutout);
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (stickerDrawer != null) stickerDrawer.refresh();
+                    Toast.makeText(this, saved != null ? "Saved to " + pack.name : "Could not save sticker",
+                            Toast.LENGTH_SHORT).show();
+                });
+            } finally {
+                if (!cutout.isRecycled()) cutout.recycle();
+            }
+        });
+    }
+
+    private void launchStickerPicker(String targetPackId) {
+        pendingStickerPackId = targetPackId;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/png", "image/webp", "image/gif", "image/jpeg" });
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_PICK_STICKER);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "No image picker available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                return c.getString(0);
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "Sticker";
+    }
+
     private void togglePopover(View target) {
         boolean show = (target.getVisibility() != View.VISIBLE);
         closePopovers();
         if (show) {
             if (target == inkToTextMenu) refreshPackStatusUi();
+            if (target == eraserMenu) refreshEraserMenuUi();
             target.setVisibility(View.VISIBLE);
         }
     }
@@ -1168,6 +1705,15 @@ public class PdfAnnotatorActivity extends Activity {
     private void closePopovers() {
         colorStudio.setVisibility(View.GONE);
         inkToTextMenu.setVisibility(View.GONE);
+        if (eraserMenu != null) eraserMenu.setVisibility(View.GONE);
+        if (stickerDrawer != null) stickerDrawer.setVisibility(View.GONE);
+    }
+
+    private boolean isAnyPopoverOpen() {
+        return colorStudio.getVisibility() == View.VISIBLE
+                || inkToTextMenu.getVisibility() == View.VISIBLE
+                || (eraserMenu != null && eraserMenu.getVisibility() == View.VISIBLE)
+                || (stickerDrawer != null && stickerDrawer.getVisibility() == View.VISIBLE);
     }
 
     private void refreshToolbarState() {
@@ -1185,6 +1731,8 @@ public class PdfAnnotatorActivity extends Activity {
                 && he != SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
         underlineBtn.setActive(!readMode && t == SketchView.Tool.HIGHLIGHTER
                 && he == SketchView.HighlighterEngine.STRAIGHT_UNDERLINE);
+        if (lassoBtn != null) lassoBtn.setActive(!readMode && t == SketchView.Tool.LASSO);
+        if (textBtn != null) textBtn.setActive(!readMode && t == SketchView.Tool.TEXT);
         eraserBtn.setActive(!readMode && t == SketchView.Tool.ERASER);
         updateColorDot();
     }
