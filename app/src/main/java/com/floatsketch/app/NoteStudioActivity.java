@@ -101,8 +101,10 @@ public class NoteStudioActivity extends Activity {
 
     // Per-page document state
     private String currentDocMode = DOC_DRAW;
-    private int docSizeIdx = 1; // M (17sp)
-    private boolean docSerif = true;
+    private float docFontSizeSp = FontRegistry.DEFAULT_SIZE_SP;
+    private String docFontStyleId = FontRegistry.FontStyle.EDITORIAL_SERIF.id;
+    private boolean docFontBold = false;
+    private boolean docFontItalic = false;
     private boolean suppressDocWatcher = false;
 
     // Views
@@ -119,14 +121,22 @@ public class NoteStudioActivity extends Activity {
     private ScrollView textPageScroll;
     private EditText documentInput;
     private View formattingBar;
-    private TextView fmtSizeBtn;
+    private TextView fmtSizeLabel;
+    private SeekBar fmtSizeSeek;
     private TextView fmtFontBtn;
-    private LinearLayout wristRestShield;
+    private TextView fmtBoldBtn;
+    private TextView fmtItalicBtn;
     private TextView zoomPill;
     private TextView convertNowPill;
 
     // Popovers & Modals
     private LinearLayout penMenu;
+    private final java.util.Map<SketchView.PenEngine, LinearLayout> penEngineRows =
+            new java.util.EnumMap<>(SketchView.PenEngine.class);
+    private final java.util.Map<SketchView.PenEngine, PenSwatchView> penEngineSwatches =
+            new java.util.EnumMap<>(SketchView.PenEngine.class);
+    private final java.util.Map<SketchView.PenEngine, TextView> penEngineLabels =
+            new java.util.EnumMap<>(SketchView.PenEngine.class);
     private LinearLayout hlMenu;
     private LinearLayout inkToTextMenu;
     private LinearLayout eraserMenu;
@@ -150,6 +160,15 @@ public class NoteStudioActivity extends Activity {
     private LinearLayout textPromptBar;
     private EditText textPromptInput;
     private TextView textPromptActionBtn;
+    private TextView blockFontSizeLabel;
+    private SeekBar blockFontSizeSeek;
+    private TextView blockFontStyleBtn;
+    private TextView blockBoldBtn;
+    private TextView blockItalicBtn;
+    private float pendingBlockSizeSp = FontRegistry.DEFAULT_SIZE_SP;
+    private String pendingBlockFontId = FontRegistry.FontStyle.NEAT_PRINT.id;
+    private boolean pendingBlockBold = false;
+    private boolean pendingBlockItalic = false;
     private boolean textPromptEditMode = false;
     private float pendingTextX;
     private float pendingTextY;
@@ -326,8 +345,10 @@ public class NoteStudioActivity extends Activity {
             p.put("strokes", new JSONArray());
             p.put("pageText", "");
             p.put("docMode", docMode != null ? docMode : DOC_DRAW);
-            p.put("textSizeIdx", 1);
-            p.put("textSerif", true);
+            p.put("docFontSizeSp", FontRegistry.DEFAULT_SIZE_SP);
+            p.put("docFontStyleId", FontRegistry.FontStyle.EDITORIAL_SERIF.id);
+            p.put("docFontBold", false);
+            p.put("docFontItalic", false);
         } catch (JSONException ignored) {
         }
         return p;
@@ -366,8 +387,14 @@ public class NoteStudioActivity extends Activity {
         sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
+        sketchView.setDefaultTextStyle(
+                prefs.getDefaultFontSizeSp(), prefs.getDefaultFontStyleId(),
+                prefs.isDefaultFontBold(), prefs.isDefaultFontItalic());
         sketchView.setInkColor(ThemePalette.ESPRESSO);
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
+        sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
+        sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+        sketchView.setOnWristRestHeightChangeListener(heightDp -> prefs.setWristRestHeightDp(heightDp));
         sketchView.setPageGuideMode(prefs.getPageGuideMode());
         sketchView.setLowPowerMode(prefs.isLowPowerReading());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
@@ -400,14 +427,6 @@ public class NoteStudioActivity extends Activity {
         canvasStage.addView(sketchView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        wristRestShield = buildWristRestShield();
-        wristRestShield.setVisibility(prefs.isWristRestEnabled() ? View.VISIBLE : View.GONE);
-        canvasStage.addView(wristRestShield, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                Math.round(getResources().getDisplayMetrics().heightPixels * prefs.getWristRestFraction()),
-                Gravity.BOTTOM
-        ));
-
         zoomPill = new TextView(this);
         zoomPill.setText("100%");
         zoomPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -415,6 +434,7 @@ public class NoteStudioActivity extends Activity {
         zoomPill.setTextColor(palette.dockIconIdle);
         zoomPill.setBackground(makeRounded(palette.dockBg, dp(999), palette.dockBorder, dp(1)));
         zoomPill.setPadding(dp(12), dp(6), dp(12), dp(6));
+        zoomPill.setElevation(dp(24));
         zoomPill.setVisibility(View.GONE);
         zoomPill.setOnClickListener(v -> sketchView.fitContentOrReset());
         FrameLayout.LayoutParams zp = new FrameLayout.LayoutParams(
@@ -431,7 +451,7 @@ public class NoteStudioActivity extends Activity {
         convertNowPill.setTextColor(palette.activePillText);
         convertNowPill.setBackground(makeRounded(palette.activePillBg, dp(999), palette.border, dp(1)));
         convertNowPill.setPadding(dp(14), dp(8), dp(14), dp(8));
-        convertNowPill.setElevation(dp(10));
+        convertNowPill.setElevation(dp(26));
         convertNowPill.setVisibility(View.GONE);
         convertNowPill.setOnClickListener(v -> sketchView.flushInkBufferNow());
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
@@ -487,14 +507,14 @@ public class NoteStudioActivity extends Activity {
         selectionPill.setOrientation(LinearLayout.HORIZONTAL);
         selectionPill.setGravity(Gravity.CENTER_VERTICAL);
         selectionPill.setBackground(makeRounded(palette.card, dp(999), palette.border, dp(1)));
-        selectionPill.setElevation(dp(16));
+        selectionPill.setElevation(dp(28));
         selectionPill.setPadding(dp(6), dp(5), dp(6), dp(5));
         selectionPill.setVisibility(View.GONE);
         stageHost.addView(selectionPill, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
 
-        // Popovers floating cleanly above bottom toolbar
+        // Popovers floating cleanly above bottom toolbar (strictly elevated >= 24dp)
         penMenu = buildPenEngineMenu();
         penMenu.setVisibility(View.GONE);
         stageHost.addView(penMenu, bottomPopoverLp());
@@ -523,6 +543,7 @@ public class NoteStudioActivity extends Activity {
             }
             updateColorDot();
         });
+        colorStudio.setElevation(dp(28));
         colorStudio.setVisibility(View.GONE);
         stageHost.addView(colorStudio, bottomPopoverLp());
 
@@ -546,6 +567,7 @@ public class NoteStudioActivity extends Activity {
                 stickerDrawer.setVisibility(View.GONE);
             }
         });
+        stickerDrawer.setElevation(dp(28));
         stickerDrawer.setVisibility(View.GONE);
         FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -554,6 +576,7 @@ public class NoteStudioActivity extends Activity {
         stageHost.addView(stickerDrawer, sdLp);
 
         ocrBar = buildOcrResultBar();
+        ocrBar.setElevation(dp(28));
         ocrBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams ocrLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -562,6 +585,7 @@ public class NoteStudioActivity extends Activity {
         stageHost.addView(ocrBar, ocrLp);
 
         textPromptBar = buildTextPromptBar();
+        textPromptBar.setElevation(dp(30));
         textPromptBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
@@ -572,14 +596,18 @@ public class NoteStudioActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         formattingBar = buildFormattingBar();
+        formattingBar.setElevation(dp(24));
         formattingBar.setVisibility(View.GONE);
         column.addView(formattingBar, matchWrap());
 
-        column.addView(buildBottomToolDock(), matchWrap());
+        View bottomDock = buildBottomToolDock();
+        bottomDock.setElevation(dp(26));
+        column.addView(bottomDock, matchWrap());
         root.addView(column);
 
         // Full-screen visual Page Sorter Grid modal
         pageGridOverlay = buildPageGridOverlay();
+        pageGridOverlay.setElevation(dp(32));
         pageGridOverlay.setVisibility(View.GONE);
         root.addView(pageGridOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -702,42 +730,55 @@ public class NoteStudioActivity extends Activity {
     }
 
     private View buildFormattingBar() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(palette.elevated);
+        wrap.setPadding(dp(10), dp(6), dp(10), dp(6));
+
         HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setBackgroundColor(palette.elevated);
         scroll.setHorizontalScrollBarEnabled(false);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(6), dp(10), dp(6));
 
         TextView h1Btn = makeMenuPill("H1 / Body", false);
         h1Btn.setOnClickListener(v -> toggleHeadingOnCurrentLine());
-        row.addView(h1Btn, gap(6));
+        row.addView(h1Btn, gap(5));
 
         TextView bulletBtn = makeMenuPill("• Bullet", false);
         bulletBtn.setOnClickListener(v -> prefixCurrentLine("• "));
-        row.addView(bulletBtn, gap(6));
+        row.addView(bulletBtn, gap(5));
 
         TextView checkBtn = makeMenuPill("☐ Check", false);
         checkBtn.setOnClickListener(v -> prefixCurrentLine("☐ "));
         row.addView(checkBtn, gap(6));
 
-        fmtSizeBtn = makeMenuPill("Size: M", false);
-        fmtSizeBtn.setOnClickListener(v -> {
-            docSizeIdx = (docSizeIdx + 1) % DOC_SIZES_SP.length;
+        fmtFontBtn = makeMenuPill("Editorial Serif ▾", false);
+        fmtFontBtn.setOnClickListener(v -> showFontPickerDialog(docFontStyleId, chosenId -> {
+            docFontStyleId = chosenId;
             applyDocumentTypography();
             scheduleAutoSave();
-        });
-        row.addView(fmtSizeBtn, gap(6));
+        }));
+        row.addView(fmtFontBtn, gap(5));
 
-        fmtFontBtn = makeMenuPill("Serif", false);
-        fmtFontBtn.setOnClickListener(v -> {
-            docSerif = !docSerif;
+        fmtBoldBtn = makeMenuPill("B", docFontBold);
+        fmtBoldBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        fmtBoldBtn.setOnClickListener(v -> {
+            docFontBold = !docFontBold;
             applyDocumentTypography();
             scheduleAutoSave();
         });
-        row.addView(fmtFontBtn, gap(6));
+        row.addView(fmtBoldBtn, gap(4));
+
+        fmtItalicBtn = makeMenuPill("I", docFontItalic);
+        fmtItalicBtn.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
+        fmtItalicBtn.setOnClickListener(v -> {
+            docFontItalic = !docFontItalic;
+            applyDocumentTypography();
+            scheduleAutoSave();
+        });
+        row.addView(fmtItalicBtn, gap(6));
 
         TextView copyAllBtn = makeMenuPill("Copy Text", true);
         copyAllBtn.setOnClickListener(v -> {
@@ -755,7 +796,120 @@ public class NoteStudioActivity extends Activity {
         row.addView(copyAllBtn);
 
         scroll.addView(row);
-        return scroll;
+        wrap.addView(scroll, matchWrap());
+
+        // Font size slider + - / + stepper (10pt to 64pt)
+        LinearLayout sizeRow = new LinearLayout(this);
+        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
+        sizeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srlp = matchWrap();
+        srlp.topMargin = dp(4);
+
+        TextView szTag = new TextView(this);
+        szTag.setText("Size");
+        szTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        szTag.setTextColor(palette.textSecondary);
+        sizeRow.addView(szTag, gap(6));
+
+        TextView minusBtn = makeMenuPill("−", false);
+        minusBtn.setPadding(dp(10), dp(3), dp(10), dp(3));
+        minusBtn.setOnClickListener(v -> {
+            docFontSizeSp = FontRegistry.clampSizeSp(docFontSizeSp - 2f);
+            applyDocumentTypography();
+            scheduleAutoSave();
+        });
+        sizeRow.addView(minusBtn, gap(4));
+
+        fmtSizeSeek = new SeekBar(this);
+        fmtSizeSeek.setMax(Math.round(FontRegistry.MAX_SIZE_SP - FontRegistry.MIN_SIZE_SP));
+        fmtSizeSeek.setProgress(Math.round(docFontSizeSp - FontRegistry.MIN_SIZE_SP));
+        fmtSizeSeek.setProgressTintList(ColorStateList.valueOf(palette.activePillBg));
+        fmtSizeSeek.setThumbTintList(ColorStateList.valueOf(palette.activePillBg));
+        fmtSizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) {
+                    docFontSizeSp = FontRegistry.MIN_SIZE_SP + progress;
+                    applyDocumentTypography();
+                    scheduleAutoSave();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        sizeRow.addView(fmtSizeSeek, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView plusBtn = makeMenuPill("+", false);
+        plusBtn.setPadding(dp(10), dp(3), dp(10), dp(3));
+        plusBtn.setOnClickListener(v -> {
+            docFontSizeSp = FontRegistry.clampSizeSp(docFontSizeSp + 2f);
+            applyDocumentTypography();
+            scheduleAutoSave();
+        });
+        LinearLayout.LayoutParams plp = gap(6);
+        plp.setMarginStart(dp(4));
+        sizeRow.addView(plusBtn, plp);
+
+        fmtSizeLabel = new TextView(this);
+        fmtSizeLabel.setText(Math.round(docFontSizeSp) + "pt");
+        fmtSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        fmtSizeLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        fmtSizeLabel.setTextColor(palette.textPrimary);
+        fmtSizeLabel.setGravity(Gravity.END);
+        sizeRow.addView(fmtSizeLabel, new LinearLayout.LayoutParams(dp(38), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        wrap.addView(sizeRow, srlp);
+        return wrap;
+    }
+
+    private interface FontPickedListener {
+        void onFontPicked(String fontStyleId);
+    }
+
+    private void showFontPickerDialog(String currentId, FontPickedListener listener) {
+        FontRegistry.FontStyle[] all = FontRegistry.FontStyle.values();
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setBackgroundColor(palette.bg);
+        list.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Choose Font Style")
+                .setView(list)
+                .setNegativeButton("Close", null)
+                .create();
+
+        for (FontRegistry.FontStyle fs : all) {
+            boolean active = fs.id.equals(currentId);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackground(makeRounded(
+                    active ? palette.activePillBg : palette.card, dp(12), palette.border, dp(1)));
+
+            TextView name = new TextView(this);
+            name.setText(fs.label);
+            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            name.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+            name.setTextColor(active ? palette.activePillText : palette.textPrimary);
+            row.addView(name);
+
+            TextView preview = new TextView(this);
+            preview.setText("The quick brown fox jumps · F = ma");
+            preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            preview.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+            preview.setTextColor(active ? palette.activePillText : palette.textSecondary);
+            row.addView(preview);
+
+            row.setOnClickListener(v -> {
+                listener.onFontPicked(fs.id);
+                dialog.dismiss();
+            });
+            LinearLayout.LayoutParams rlp = matchWrap();
+            rlp.bottomMargin = dp(8);
+            list.addView(row, rlp);
+        }
+        dialog.show();
     }
 
     private View buildBottomToolDock() {
@@ -1127,11 +1281,28 @@ public class NoteStudioActivity extends Activity {
     }
 
     private void applyDocumentTypography() {
-        float sp = DOC_SIZES_SP[Math.max(0, Math.min(DOC_SIZES_SP.length - 1, docSizeIdx))];
-        documentInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        documentInput.setTypeface(docSerif ? Typeface.SERIF : Typeface.SANS_SERIF);
-        if (fmtSizeBtn != null) fmtSizeBtn.setText("Size: " + DOC_SIZE_LABELS[docSizeIdx]);
-        if (fmtFontBtn != null) fmtFontBtn.setText(docSerif ? "Serif" : "Sans");
+        documentInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, FontRegistry.clampSizeSp(docFontSizeSp));
+        documentInput.setTypeface(FontRegistry.getTypeface(docFontStyleId, docFontBold, docFontItalic));
+        if (fmtSizeLabel != null) fmtSizeLabel.setText(Math.round(docFontSizeSp) + "pt");
+        if (fmtSizeSeek != null) {
+            int p = Math.max(0, Math.min(fmtSizeSeek.getMax(), Math.round(docFontSizeSp - FontRegistry.MIN_SIZE_SP)));
+            if (fmtSizeSeek.getProgress() != p) fmtSizeSeek.setProgress(p);
+        }
+        if (fmtFontBtn != null) {
+            FontRegistry.FontStyle fs = FontRegistry.fromId(docFontStyleId);
+            fmtFontBtn.setText(fs.label + " ▾");
+            fmtFontBtn.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+        }
+        if (fmtBoldBtn != null) {
+            fmtBoldBtn.setTextColor(docFontBold ? palette.activePillText : palette.textPrimary);
+            fmtBoldBtn.setBackground(makeRounded(
+                    docFontBold ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (fmtItalicBtn != null) {
+            fmtItalicBtn.setTextColor(docFontItalic ? palette.activePillText : palette.textPrimary);
+            fmtItalicBtn.setBackground(makeRounded(
+                    docFontItalic ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
     }
 
     private void prefixCurrentLine(String prefix) {
@@ -1383,8 +1554,10 @@ public class NoteStudioActivity extends Activity {
         try {
             p.put("pageText", documentInput != null ? documentInput.getText().toString() : "");
             p.put("docMode", currentDocMode);
-            p.put("textSizeIdx", docSizeIdx);
-            p.put("textSerif", docSerif);
+            p.put("docFontSizeSp", docFontSizeSp);
+            p.put("docFontStyleId", docFontStyleId);
+            p.put("docFontBold", docFontBold);
+            p.put("docFontItalic", docFontItalic);
         } catch (JSONException ignored) {
         }
         pages.set(currentPageIndex, p);
@@ -1397,8 +1570,22 @@ public class NoteStudioActivity extends Activity {
         suppressDocWatcher = true;
         documentInput.setText(p.optString("pageText", ""));
         currentDocMode = p.optString("docMode", DOC_DRAW);
-        docSizeIdx = Math.max(0, Math.min(DOC_SIZES_SP.length - 1, p.optInt("textSizeIdx", 1)));
-        docSerif = p.optBoolean("textSerif", true);
+        if (p.has("docFontSizeSp")) {
+            docFontSizeSp = FontRegistry.clampSizeSp((float) p.optDouble("docFontSizeSp", FontRegistry.DEFAULT_SIZE_SP));
+        } else {
+            int legacyIdx = Math.max(0, Math.min(DOC_SIZES_SP.length - 1, p.optInt("textSizeIdx", 1)));
+            docFontSizeSp = DOC_SIZES_SP[legacyIdx];
+        }
+        if (p.has("docFontStyleId")) {
+            docFontStyleId = p.optString("docFontStyleId", FontRegistry.FontStyle.EDITORIAL_SERIF.id);
+        } else {
+            boolean legacySerif = p.optBoolean("textSerif", true);
+            docFontStyleId = legacySerif
+                    ? FontRegistry.FontStyle.EDITORIAL_SERIF.id
+                    : FontRegistry.FontStyle.CLEAN_SANS.id;
+        }
+        docFontBold = p.optBoolean("docFontBold", false);
+        docFontItalic = p.optBoolean("docFontItalic", false);
         suppressDocWatcher = false;
 
         applyDocModeLayout();
@@ -1467,18 +1654,76 @@ public class NoteStudioActivity extends Activity {
 
     private LinearLayout buildPenEngineMenu() {
         LinearLayout pop = makePopoverBox();
-        for (SketchView.PenEngine engine : SketchView.PenEngine.values()) {
-            TextView tv = makeMenuPill(engine.label, engine == sketchView.getPenEngine());
-            tv.setOnClickListener(v -> {
-                sketchView.setPenEngine(engine);
-                prefs.setPenEngineName(engine.name());
-                sketchView.setTool(SketchView.Tool.PEN);
-                closePopovers();
-                refreshToolbarState();
-            });
-            pop.addView(tv, menuItemLp());
+        pop.setOrientation(LinearLayout.VERTICAL);
+        penEngineRows.clear();
+        penEngineSwatches.clear();
+        penEngineLabels.clear();
+
+        SketchView.PenEngine[] engines = SketchView.PenEngine.values();
+        for (int r = 0; r < engines.length; r += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 2 && (r + c) < engines.length; c++) {
+                final SketchView.PenEngine engine = engines[r + c];
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(8), dp(7), dp(10), dp(7));
+
+                PenSwatchView sw = new PenSwatchView(this, engine, palette.textPrimary);
+                card.addView(sw, new LinearLayout.LayoutParams(dp(46), dp(22)));
+
+                TextView lbl = new TextView(this);
+                lbl.setText(engine.label);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                lbl.setSingleLine(true);
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                llp.setMarginStart(dp(6));
+                card.addView(lbl, llp);
+
+                card.setOnClickListener(v -> {
+                    sketchView.setPenEngine(engine);
+                    prefs.setPenEngineName(engine.name());
+                    sketchView.setTool(SketchView.Tool.PEN);
+                    refreshPenEngineMenuUi();
+                    closePopovers();
+                    refreshToolbarState();
+                });
+
+                penEngineRows.put(engine, card);
+                penEngineSwatches.put(engine, sw);
+                penEngineLabels.put(engine, lbl);
+
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(128), LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (c == 0) clp.setMarginEnd(dp(6));
+                row.addView(card, clp);
+            }
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (r + 2 < engines.length) rlp.bottomMargin = dp(6);
+            pop.addView(row, rlp);
         }
+        refreshPenEngineMenuUi();
         return pop;
+    }
+
+    private void refreshPenEngineMenuUi() {
+        if (sketchView == null) return;
+        SketchView.PenEngine activePen = sketchView.getPenEngine();
+        for (java.util.Map.Entry<SketchView.PenEngine, LinearLayout> e : penEngineRows.entrySet()) {
+            SketchView.PenEngine eng = e.getKey();
+            boolean active = (eng == activePen);
+            e.getValue().setBackground(makeRounded(
+                    active ? palette.activePillBg : palette.elevated, dp(12), palette.border, active ? 0 : dp(1)));
+            TextView tv = penEngineLabels.get(eng);
+            if (tv != null) {
+                tv.setTextColor(active ? palette.activePillText : palette.textPrimary);
+                tv.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+            }
+            PenSwatchView sw = penEngineSwatches.get(eng);
+            if (sw != null) sw.setStrokeColor(active ? palette.activePillText : palette.textPrimary);
+        }
     }
 
     private LinearLayout buildHighlighterMenu() {
@@ -1544,7 +1789,10 @@ public class NoteStudioActivity extends Activity {
         wr.setOnClickListener(v -> {
             boolean next = !prefs.isWristRestEnabled();
             prefs.setWristRestEnabled(next);
-            wristRestShield.setVisibility(next ? View.VISIBLE : View.GONE);
+            if (sketchView != null) {
+                sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+                sketchView.setWristRestEnabled(next);
+            }
             closePopovers();
         });
         patRow.addView(wr, menuItemLp());
@@ -1650,7 +1898,7 @@ public class NoteStudioActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackground(makeRounded(palette.card, dp(20), palette.border, dp(1)));
-        bar.setElevation(dp(18));
+        bar.setElevation(dp(30));
         bar.setPadding(dp(14), dp(12), dp(14), dp(12));
 
         textPromptInput = new EditText(this);
@@ -1663,12 +1911,99 @@ public class NoteStudioActivity extends Activity {
         textPromptInput.setPadding(dp(12), dp(10), dp(12), dp(10));
         bar.addView(textPromptInput);
 
+        // Font style & B / I row
+        LinearLayout styleRow = new LinearLayout(this);
+        styleRow.setOrientation(LinearLayout.HORIZONTAL);
+        styleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = dp(8);
+
+        blockFontStyleBtn = makeMenuPill("Neat Print ▾", false);
+        blockFontStyleBtn.setOnClickListener(v -> showFontPickerDialog(pendingBlockFontId, chosenId -> {
+            pendingBlockFontId = chosenId;
+            refreshBlockFontUi();
+        }));
+        styleRow.addView(blockFontStyleBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        blockBoldBtn = makeMenuPill("B", pendingBlockBold);
+        blockBoldBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        blockBoldBtn.setOnClickListener(v -> {
+            pendingBlockBold = !pendingBlockBold;
+            refreshBlockFontUi();
+        });
+        LinearLayout.LayoutParams bLp = gap(4);
+        bLp.setMarginStart(dp(6));
+        styleRow.addView(blockBoldBtn, bLp);
+
+        blockItalicBtn = makeMenuPill("I", pendingBlockItalic);
+        blockItalicBtn.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
+        blockItalicBtn.setOnClickListener(v -> {
+            pendingBlockItalic = !pendingBlockItalic;
+            refreshBlockFontUi();
+        });
+        styleRow.addView(blockItalicBtn);
+        bar.addView(styleRow, srLp);
+
+        // Font size slider + - / + stepper (10pt to 64pt)
+        LinearLayout sizeRow = new LinearLayout(this);
+        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
+        sizeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams szLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        szLp.topMargin = dp(8);
+
+        TextView minus = makeMenuPill("−", false);
+        minus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        minus.setOnClickListener(v -> {
+            pendingBlockSizeSp = FontRegistry.clampSizeSp(pendingBlockSizeSp - 2f);
+            refreshBlockFontUi();
+        });
+        sizeRow.addView(minus, gap(4));
+
+        blockFontSizeSeek = new SeekBar(this);
+        blockFontSizeSeek.setMax(Math.round(FontRegistry.MAX_SIZE_SP - FontRegistry.MIN_SIZE_SP));
+        blockFontSizeSeek.setProgress(Math.round(pendingBlockSizeSp - FontRegistry.MIN_SIZE_SP));
+        blockFontSizeSeek.setProgressTintList(ColorStateList.valueOf(palette.activePillBg));
+        blockFontSizeSeek.setThumbTintList(ColorStateList.valueOf(palette.activePillBg));
+        blockFontSizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) {
+                    pendingBlockSizeSp = FontRegistry.MIN_SIZE_SP + progress;
+                    refreshBlockFontUi();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        sizeRow.addView(blockFontSizeSeek, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView plus = makeMenuPill("+", false);
+        plus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        plus.setOnClickListener(v -> {
+            pendingBlockSizeSp = FontRegistry.clampSizeSp(pendingBlockSizeSp + 2f);
+            refreshBlockFontUi();
+        });
+        LinearLayout.LayoutParams pLp = gap(6);
+        pLp.setMarginStart(dp(4));
+        sizeRow.addView(plus, pLp);
+
+        blockFontSizeLabel = new TextView(this);
+        blockFontSizeLabel.setText(Math.round(pendingBlockSizeSp) + "pt");
+        blockFontSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        blockFontSizeLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        blockFontSizeLabel.setTextColor(palette.textPrimary);
+        blockFontSizeLabel.setGravity(Gravity.END);
+        sizeRow.addView(blockFontSizeLabel, new LinearLayout.LayoutParams(dp(38), LinearLayout.LayoutParams.WRAP_CONTENT));
+        bar.addView(sizeRow, szLp);
+
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.END);
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(8);
+        alp.topMargin = dp(10);
 
         TextView cancel = makeMenuPill("Cancel", false);
         cancel.setOnClickListener(v -> hideTextPrompt());
@@ -1676,9 +2011,15 @@ public class NoteStudioActivity extends Activity {
 
         textPromptActionBtn = makeMenuPill("Add", true);
         textPromptActionBtn.setOnClickListener(v -> {
+            prefs.setDefaultFontSizeSp(pendingBlockSizeSp);
+            prefs.setDefaultFontStyleId(pendingBlockFontId);
+            prefs.setDefaultFontBold(pendingBlockBold);
+            prefs.setDefaultFontItalic(pendingBlockItalic);
+            sketchView.setDefaultTextStyle(pendingBlockSizeSp, pendingBlockFontId, pendingBlockBold, pendingBlockItalic);
             String txt = textPromptInput.getText().toString();
             if (textPromptEditMode) {
                 sketchView.editSelectedText(txt);
+                sketchView.applySelectedTextStyle(pendingBlockSizeSp, pendingBlockFontId, pendingBlockBold, pendingBlockItalic);
             } else if (!txt.trim().isEmpty()) {
                 sketchView.addTextLabel(txt, pendingTextX, pendingTextY);
             }
@@ -1686,7 +2027,34 @@ public class NoteStudioActivity extends Activity {
         });
         actions.addView(textPromptActionBtn, menuItemLp());
         bar.addView(actions, alp);
+        refreshBlockFontUi();
         return bar;
+    }
+
+    private void refreshBlockFontUi() {
+        if (blockFontSizeLabel != null) blockFontSizeLabel.setText(Math.round(pendingBlockSizeSp) + "pt");
+        if (blockFontSizeSeek != null) {
+            int p = Math.max(0, Math.min(blockFontSizeSeek.getMax(), Math.round(pendingBlockSizeSp - FontRegistry.MIN_SIZE_SP)));
+            if (blockFontSizeSeek.getProgress() != p) blockFontSizeSeek.setProgress(p);
+        }
+        if (blockFontStyleBtn != null) {
+            FontRegistry.FontStyle fs = FontRegistry.fromId(pendingBlockFontId);
+            blockFontStyleBtn.setText(fs.label + " ▾");
+            blockFontStyleBtn.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+        }
+        if (blockBoldBtn != null) {
+            blockBoldBtn.setTextColor(pendingBlockBold ? palette.activePillText : palette.textPrimary);
+            blockBoldBtn.setBackground(makeRounded(
+                    pendingBlockBold ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (blockItalicBtn != null) {
+            blockItalicBtn.setTextColor(pendingBlockItalic ? palette.activePillText : palette.textPrimary);
+            blockItalicBtn.setBackground(makeRounded(
+                    pendingBlockItalic ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (textPromptInput != null) {
+            textPromptInput.setTypeface(FontRegistry.getTypeface(pendingBlockFontId, pendingBlockBold, pendingBlockItalic));
+        }
     }
 
     private void showTextPrompt(float wx, float wy) {
@@ -1694,6 +2062,11 @@ public class NoteStudioActivity extends Activity {
         textPromptEditMode = false;
         pendingTextX = wx;
         pendingTextY = wy;
+        pendingBlockSizeSp = prefs.getDefaultFontSizeSp();
+        pendingBlockFontId = prefs.getDefaultFontStyleId();
+        pendingBlockBold = prefs.isDefaultFontBold();
+        pendingBlockItalic = prefs.isDefaultFontItalic();
+        refreshBlockFontUi();
         textPromptInput.setText("");
         if (textPromptActionBtn != null) textPromptActionBtn.setText("Add");
         textPromptBar.setVisibility(View.VISIBLE);
@@ -1705,6 +2078,13 @@ public class NoteStudioActivity extends Activity {
     private void showEditTextPrompt(String currentText) {
         closePopovers();
         textPromptEditMode = true;
+        if (sketchView != null) {
+            pendingBlockSizeSp = sketchView.getSelectedTextSizeSp();
+            pendingBlockFontId = sketchView.getSelectedTextFontId();
+            pendingBlockBold = sketchView.isSelectedTextBold();
+            pendingBlockItalic = sketchView.isSelectedTextItalic();
+        }
+        refreshBlockFontUi();
         textPromptInput.setText(currentText != null ? currentText : "");
         textPromptInput.setSelection(textPromptInput.getText().length());
         if (textPromptActionBtn != null) textPromptActionBtn.setText("Save");
@@ -1718,59 +2098,6 @@ public class NoteStudioActivity extends Activity {
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(textPromptInput.getWindowToken(), 0);
         textPromptBar.setVisibility(View.GONE);
-    }
-
-    private LinearLayout buildWristRestShield() {
-        LinearLayout shield = new LinearLayout(this);
-        shield.setOrientation(LinearLayout.VERTICAL);
-        shield.setBackground(makeRounded(palette.card, dp(18), palette.border, dp(1)));
-
-        LinearLayout handle = new LinearLayout(this);
-        handle.setGravity(Gravity.CENTER);
-        handle.setOrientation(LinearLayout.VERTICAL);
-        handle.setPadding(0, dp(8), 0, dp(6));
-
-        View grip = new View(this);
-        grip.setBackground(makeRounded(palette.textSecondary, dp(999), 0, 0));
-        handle.addView(grip, new LinearLayout.LayoutParams(dp(44), dp(4)));
-
-        TextView lbl = new TextView(this);
-        lbl.setText("Wrist Rest — drag to resize");
-        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        lbl.setTextColor(palette.textSecondary);
-        handle.addView(lbl);
-
-        handle.setOnTouchListener(new View.OnTouchListener() {
-            private float startY;
-            private int startH;
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
-                int sh = Math.max(1, getResources().getDisplayMetrics().heightPixels);
-                int minH = Math.round(sh * BubblePrefs.MIN_WRIST_REST_FRACTION);
-                int maxH = Math.round(sh * BubblePrefs.MAX_WRIST_REST_FRACTION);
-                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    startY = e.getRawY();
-                    startH = wristRestShield.getHeight();
-                    return true;
-                }
-                if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                    int nh = Math.max(minH, Math.min(maxH, startH + Math.round(startY - e.getRawY())));
-                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wristRestShield.getLayoutParams();
-                    lp.height = nh;
-                    wristRestShield.setLayoutParams(lp);
-                    prefs.setWristRestFraction((float) nh / sh);
-                    return true;
-                }
-                return true;
-            }
-        });
-        shield.addView(handle);
-
-        View absorber = new View(this);
-        absorber.setOnTouchListener((v, e) -> true);
-        shield.addView(absorber, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        return shield;
     }
 
     private void exportPage(ScreenCaptureService.ExportAction action) {
@@ -2114,6 +2441,7 @@ public class NoteStudioActivity extends Activity {
         boolean show = (target.getVisibility() != View.VISIBLE);
         closePopovers();
         if (show) {
+            if (target == penMenu) refreshPenEngineMenuUi();
             if (target == inkToTextMenu) refreshPackStatusUi();
             if (target == eraserMenu) refreshEraserMenuUi();
             target.setVisibility(View.VISIBLE);
@@ -2195,7 +2523,7 @@ public class NoteStudioActivity extends Activity {
         LinearLayout pop = new LinearLayout(this);
         pop.setOrientation(LinearLayout.HORIZONTAL);
         pop.setBackground(makeRounded(palette.card, dp(18), palette.border, dp(1)));
-        pop.setElevation(dp(14));
+        pop.setElevation(dp(28));
         pop.setPadding(dp(10), dp(10), dp(10), dp(10));
         return pop;
     }

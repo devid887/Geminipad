@@ -25,6 +25,7 @@
 -keepclassmembers enum com.floatsketch.app.BubblePrefs$PageGuideMode { *; }
 -keepclassmembers enum com.floatsketch.app.SmartDarkFilter$Mode { *; }
 -keepclassmembers enum com.floatsketch.app.AiSettingsStore$Provider { *; }
+-keepclassmembers enum com.floatsketch.app.FontRegistry$FontStyle { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$Tool { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$PenEngine { *; }
 -keepclassmembers enum com.floatsketch.app.SketchView$HighlighterEngine { *; }

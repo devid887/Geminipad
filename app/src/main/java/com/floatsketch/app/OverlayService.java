@@ -15,6 +15,7 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -38,7 +39,9 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.inputmethod.EditorInfo;
@@ -97,6 +100,9 @@ public class OverlayService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable autoDimRunnable = this::performAutoDim;
     private final Runnable restoreUiRunnable = this::restoreDockAfterTempHide;
+    private final Runnable repositionRunnable = () -> repositionForDisplayChange(getResources().getConfiguration());
+    private final Runnable reposition180Runnable = () -> repositionForDisplayChange(getResources().getConfiguration());
+    private final Runnable reposition450Runnable = () -> repositionForDisplayChange(getResources().getConfiguration());
 
     private BubblePrefs prefs;
     private BubblePrefs.AppTheme appliedTheme;
@@ -129,14 +135,19 @@ public class OverlayService extends Service {
     private SketchView sketchView;
     private TextView zoomPill;
 
-    // Wrist-Rest Shield (Palm Pad)
-    private LinearLayout wristRestShield;
-
-    // Text label prompt bar
+    // Text label prompt bar & typography controls
     private LinearLayout textPromptBar;
     private TextView textPromptHeader;
     private EditText textPromptInput;
     private TextView textPromptActionBtn;
+    private TextView textFontSizeLabel;
+    private TextView textFontStyleBtn;
+    private TextView textBoldBtn;
+    private TextView textItalicBtn;
+    private float pendingTextSizeSp = FontRegistry.DEFAULT_SIZE_SP;
+    private String pendingFontStyleId = FontRegistry.FontStyle.NEAT_PRINT.id;
+    private boolean pendingFontBold = false;
+    private boolean pendingFontItalic = false;
     private boolean textPromptEditMode = false;
     private float pendingTextWorldX;
     private float pendingTextWorldY;
@@ -189,7 +200,9 @@ public class OverlayService extends Service {
     private IconGlyphView redoBtn;
 
     // Sub-menus
-    private final Map<SketchView.PenEngine, TextView> penEngineButtons = new EnumMap<>(SketchView.PenEngine.class);
+    private final Map<SketchView.PenEngine, LinearLayout> penEngineRows = new EnumMap<>(SketchView.PenEngine.class);
+    private final Map<SketchView.PenEngine, PenSwatchView> penEngineSwatches = new EnumMap<>(SketchView.PenEngine.class);
+    private final Map<SketchView.PenEngine, TextView> penEngineLabels = new EnumMap<>(SketchView.PenEngine.class);
     private final Map<SketchView.HighlighterEngine, TextView> hlEngineButtons = new EnumMap<>(SketchView.HighlighterEngine.class);
     private final Map<SketchView.Tool, IconGlyphView> shapeToolButtons = new EnumMap<>(SketchView.Tool.class);
     private SketchView.Tool lastShapeTool = SketchView.Tool.ARROW;
@@ -250,7 +263,7 @@ public class OverlayService extends Service {
                 @Override public void onDisplayRemoved(int displayId) {}
                 @Override
                 public void onDisplayChanged(int displayId) {
-                    handler.post(() -> repositionForDisplayChange(getResources().getConfiguration()));
+                    scheduleRotationReposition();
                 }
             };
             displayManager.registerDisplayListener(displayListener, handler);
@@ -260,6 +273,15 @@ public class OverlayService extends Service {
         startForegroundCompat(buildNotification());
         running = true;
         FloatSketchTileService.requestTileRefresh(this);
+    }
+
+    private void scheduleRotationReposition() {
+        handler.removeCallbacks(repositionRunnable);
+        handler.removeCallbacks(reposition180Runnable);
+        handler.removeCallbacks(reposition450Runnable);
+        handler.post(repositionRunnable);
+        handler.postDelayed(reposition180Runnable, 180L);
+        handler.postDelayed(reposition450Runnable, 450L);
     }
 
     @Override
@@ -298,31 +320,37 @@ public class OverlayService extends Service {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        repositionForDisplayChange(newConfig);
+        scheduleRotationReposition();
     }
 
     private void repositionForDisplayChange(Configuration config) {
-        Rect screen = getScreenBounds();
-        int screenW = Math.max(1, screen.width());
-        int screenH = Math.max(1, screen.height());
+        Rect visible = getLiveVisibleBounds();
+        int safeL = visible.left;
+        int safeT = Math.max(dp(12), visible.top);
+        int safeR = visible.right;
+        int safeB = visible.bottom;
+        int availW = Math.max(1, safeR - safeL);
+        int availH = Math.max(1, safeB - safeT);
 
         if (bubbleAdded && bubbleView != null && bubbleParams != null) {
             int bw = bubbleParams.width;
             int bh = bubbleParams.height;
-            int safeL = safeInsets.left;
-            int safeR = safeInsets.right;
-            int safeT = Math.max(dp(24), safeInsets.top);
-            int safeB = Math.max(dp(16), safeInsets.bottom);
-            int maxX = Math.max(safeL, screenW - bw - safeR);
-            int maxY = Math.max(safeT, screenH - bh - safeB);
+            int maxX = Math.max(safeL, safeR - bw);
+            int maxY = Math.max(safeT, safeB - bh);
 
             int edgeMargin = (prefs.getStyle() == BubblePrefs.Style.EDGE_TAB) ? 0 : dp(8);
-            int dockedX = bubbleOnRight ? Math.max(safeL + edgeMargin, screenW - bw - safeR - edgeMargin) : safeL + edgeMargin;
-            bubbleParams.x = clamp(Math.round(bubbleRelX * Math.max(1, screenW - bw)), safeL, maxX);
+            int dockedX = bubbleOnRight
+                    ? clamp(safeR - bw - edgeMargin, safeL, maxX)
+                    : clamp(safeL + edgeMargin, safeL, maxX);
             if (bubbleRelX <= 0.02f || bubbleRelX >= 0.98f) {
                 bubbleParams.x = dockedX;
+            } else {
+                bubbleParams.x = clamp(safeL + Math.round(bubbleRelX * Math.max(1, availW - bw)), safeL, maxX);
             }
-            bubbleParams.y = clamp(Math.round(bubbleRelY * Math.max(1, screenH - bh)), safeT, maxY);
+            bubbleParams.y = clamp(safeT + Math.round(bubbleRelY * Math.max(1, availH - bh)), safeT, maxY);
+            if (!overlayAdded) {
+                bubbleView.setVisibility(View.VISIBLE);
+            }
             try {
                 windowManager.updateViewLayout(bubbleView, bubbleParams);
             } catch (RuntimeException ignored) {
@@ -343,7 +371,6 @@ public class OverlayService extends Service {
                     rebuildDockPillOrientation();
                 }
                 applyDockPlacement();
-                updateWristRestVisibilityAndSize();
             }
         }
     }
@@ -468,9 +495,13 @@ public class OverlayService extends Service {
 
         int bw = bubbleView.getBubbleWidthPx();
         int bh = bubbleView.getBubbleHeightPx();
-        Rect screen = getScreenBounds();
-        int screenW = Math.max(1, screen.width());
-        int screenH = Math.max(1, screen.height());
+        Rect visible = getLiveVisibleBounds();
+        int safeL = visible.left;
+        int safeT = Math.max(dp(12), visible.top);
+        int safeR = visible.right;
+        int safeB = visible.bottom;
+        int availW = Math.max(1, safeR - safeL);
+        int availH = Math.max(1, safeB - safeT);
 
         if (bubbleParams == null) {
             bubbleParams = new WindowManager.LayoutParams(
@@ -478,20 +509,25 @@ public class OverlayService extends Service {
                     bh,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
             );
             bubbleParams.gravity = Gravity.TOP | Gravity.START;
             bubbleRelX = 1.0f;
             bubbleRelY = 0.46f;
         } else {
+            bubbleParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
             bubbleParams.width = bw;
             bubbleParams.height = bh;
         }
-        bubbleParams.x = computeDockX(screenW, bw, bubbleOnRight);
-        bubbleParams.y = clamp(Math.round(bubbleRelY * Math.max(1, screenH - bh)),
-                Math.max(dp(36), safeInsets.top),
-                Math.max(dp(36), screenH - bh - Math.max(dp(48), safeInsets.bottom)));
+        int edgeMargin = (prefs.getStyle() == BubblePrefs.Style.EDGE_TAB) ? 0 : dp(8);
+        bubbleParams.x = bubbleOnRight
+                ? clamp(safeR - bw - edgeMargin, safeL, Math.max(safeL, safeR - bw))
+                : clamp(safeL + edgeMargin, safeL, Math.max(safeL, safeR - bw));
+        bubbleParams.y = clamp(safeT + Math.round(bubbleRelY * Math.max(1, availH - bh)),
+                safeT, Math.max(safeT, safeB - bh));
+        bubbleView.setVisibility(View.VISIBLE);
 
         if (!overlayAdded) {
             try {
@@ -525,10 +561,13 @@ public class OverlayService extends Service {
             bubbleParams.height = bh;
             bubbleView.setDockedRight(bubbleOnRight);
 
-            Rect screen = getScreenBounds();
-            bubbleParams.x = computeDockX(screen.width(), bw, bubbleOnRight);
-            bubbleParams.y = clamp(bubbleParams.y, dp(36),
-                    Math.max(dp(36), screen.height() - bh - dp(48)));
+            Rect visible = getLiveVisibleBounds();
+            int edgeMargin = (prefs.getStyle() == BubblePrefs.Style.EDGE_TAB) ? 0 : dp(8);
+            bubbleParams.x = bubbleOnRight
+                    ? clamp(visible.right - bw - edgeMargin, visible.left, Math.max(visible.left, visible.right - bw))
+                    : clamp(visible.left + edgeMargin, visible.left, Math.max(visible.left, visible.right - bw));
+            bubbleParams.y = clamp(bubbleParams.y, Math.max(dp(12), visible.top),
+                    Math.max(Math.max(dp(12), visible.top), visible.bottom - bh));
 
             if (bubbleAdded) {
                 try {
@@ -547,8 +586,13 @@ public class OverlayService extends Service {
 
         if (sketchView != null) {
             sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
+            sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
+            sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
             sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
             sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
+            sketchView.setDefaultTextStyle(
+                    prefs.getDefaultFontSizeSp(), prefs.getDefaultFontStyleId(),
+                    prefs.isDefaultFontBold(), prefs.isDefaultFontItalic());
             if (!overlayAdded && !sketchView.hasStrokes()) {
                 sketchView.setBoardMode(prefs.getDefaultBoardMode());
                 sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
@@ -556,7 +600,6 @@ public class OverlayService extends Service {
             refreshEngineMenusUi();
             refreshBoardsPopoverUi();
             refreshStylePopoverUi();
-            updateWristRestVisibilityAndSize();
         }
     }
 
@@ -594,7 +637,6 @@ public class OverlayService extends Service {
                 windowManager.addView(overlayRoot, overlayParams);
                 overlayAdded = true;
                 applyDockPlacement();
-                updateWristRestVisibilityAndSize();
             } catch (RuntimeException ignored) {
                 ensureBubbleAdded();
             }
@@ -665,15 +707,19 @@ public class OverlayService extends Service {
                             showDismissPill();
                         }
                         if (isDragging) {
-                            Rect screen = getScreenBounds();
+                            Rect visible = getLiveVisibleBounds();
                             int bw = bubbleParams.width;
                             int bh = bubbleParams.height;
-                            bubbleParams.x = clamp(Math.round(initialX + dx), 0,
-                                    Math.max(0, screen.width() - bw));
-                            bubbleParams.y = clamp(Math.round(initialY + dy), dp(24),
-                                    Math.max(dp(24), screen.height() - bh - dp(16)));
-                            bubbleRelX = (float) bubbleParams.x / Math.max(1, screen.width() - bw);
-                            bubbleRelY = (float) bubbleParams.y / Math.max(1, screen.height() - bh);
+                            int safeL = visible.left;
+                            int safeT = Math.max(dp(12), visible.top);
+                            int safeR = visible.right;
+                            int safeB = visible.bottom;
+                            int maxX = Math.max(safeL, safeR - bw);
+                            int maxY = Math.max(safeT, safeB - bh);
+                            bubbleParams.x = clamp(Math.round(initialX + dx), safeL, maxX);
+                            bubbleParams.y = clamp(Math.round(initialY + dy), safeT, maxY);
+                            bubbleRelX = (float) (bubbleParams.x - safeL) / Math.max(1, maxX - safeL);
+                            bubbleRelY = (float) (bubbleParams.y - safeT) / Math.max(1, maxY - safeT);
                             try {
                                 windowManager.updateViewLayout(bubbleView, bubbleParams);
                             } catch (RuntimeException ignored) {
@@ -819,16 +865,23 @@ public class OverlayService extends Service {
         if (!bubbleAdded || bubbleView == null || bubbleParams == null) {
             return;
         }
-        Rect screen = getScreenBounds();
+        Rect visible = getLiveVisibleBounds();
         int bw = bubbleParams.width;
+        int bh = bubbleParams.height;
+        int safeL = visible.left;
+        int safeT = Math.max(dp(12), visible.top);
+        int safeR = visible.right;
+        int safeB = visible.bottom;
         int startX = bubbleParams.x;
-        boolean rightSide = startX > (screen.width() - bw) / 2;
+        boolean rightSide = (startX + bw * 0.5f) > ((safeL + safeR) * 0.5f);
         bubbleOnRight = rightSide;
         bubbleRelX = rightSide ? 1.0f : 0.0f;
-        bubbleRelY = (float) bubbleParams.y / Math.max(1, screen.height() - bubbleParams.height);
+        bubbleRelY = (float) (bubbleParams.y - safeT) / Math.max(1, (safeB - bh) - safeT);
         bubbleView.setDockedRight(rightSide);
 
-        int targetX = computeDockX(screen.width(), bw, rightSide);
+        int edgeMargin = (prefs.getStyle() == BubblePrefs.Style.EDGE_TAB) ? 0 : dp(8);
+        int maxX = Math.max(safeL, safeR - bw);
+        int targetX = rightSide ? clamp(safeR - bw - edgeMargin, safeL, maxX) : clamp(safeL + edgeMargin, safeL, maxX);
         snapAnimator = ValueAnimator.ofInt(startX, targetX);
         snapAnimator.setDuration(240);
         snapAnimator.setInterpolator(new OvershootInterpolator(0.9f));
@@ -868,10 +921,15 @@ public class OverlayService extends Service {
                 rebuildDockPillOrientation();
             }
             sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
+            sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
+            sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
             sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
             sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
             sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
             sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
+            sketchView.setDefaultTextStyle(
+                    prefs.getDefaultFontSizeSp(), prefs.getDefaultFontStyleId(),
+                    prefs.isDefaultFontBold(), prefs.isDefaultFontItalic());
             if (!sketchView.hasStrokes()) {
                 sketchView.setBoardMode(prefs.getDefaultBoardMode());
                 sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
@@ -912,7 +970,6 @@ public class OverlayService extends Service {
             dockContainer.setVisibility(View.VISIBLE);
             dockContainer.setAlpha(1f);
             applyDockPlacement();
-            updateWristRestVisibilityAndSize();
             if (sketchView != null) sketchView.resumeAnimations();
             overlayRoot.requestFocus();
         } catch (RuntimeException e) {
@@ -981,10 +1038,16 @@ public class OverlayService extends Service {
         sketchView.setBoardMode(initMode);
         sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
+        sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
+        sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+        sketchView.setOnWristRestHeightChangeListener(heightDp -> prefs.setWristRestHeightDp(heightDp));
         sketchView.setPenEngine(SketchView.PenEngine.fromName(prefs.getPenEngineName()));
         sketchView.setHighlighterEngine(SketchView.HighlighterEngine.fromName(prefs.getHighlighterEngineName()));
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
+        sketchView.setDefaultTextStyle(
+                prefs.getDefaultFontSizeSp(), prefs.getDefaultFontStyleId(),
+                prefs.isDefaultFontBold(), prefs.isDefaultFontItalic());
         sketchView.setInkColor(initMode.isLight ? ThemePalette.ESPRESSO : ThemePalette.CREAM);
         sketchView.setOnHistoryChangeListener(this::updateHistoryButtons);
         sketchView.setOnTransformChangeListener(this::onTransformChanged);
@@ -1014,22 +1077,13 @@ public class OverlayService extends Service {
         selectionPill.setOrientation(LinearLayout.HORIZONTAL);
         selectionPill.setGravity(Gravity.CENTER_VERTICAL);
         selectionPill.setBackground(makeRoundedBg(palette.card, dp(999), palette.border, dp(1)));
-        selectionPill.setElevation(dp(16));
+        selectionPill.setElevation(dp(28));
         selectionPill.setPadding(dp(6), dp(5), dp(6), dp(5));
         selectionPill.setVisibility(View.GONE);
         overlayRoot.addView(selectionPill, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START
-        ));
-
-        // Resizable frosted Wrist-Rest Shield (Palm Pad)
-        wristRestShield = buildWristRestShield();
-        wristRestShield.setVisibility(View.GONE);
-        overlayRoot.addView(wristRestShield, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                dp(160),
-                Gravity.BOTTOM
         ));
 
         // Compact zoom fit/reset pill
@@ -1040,7 +1094,7 @@ public class OverlayService extends Service {
         zoomPill.setTextColor(palette.dockIconIdle);
         zoomPill.setBackground(makeRoundedBg(palette.dockBg, dp(999), palette.dockBorder, dp(1)));
         zoomPill.setPadding(dp(12), dp(6), dp(12), dp(6));
-        zoomPill.setElevation(dp(8));
+        zoomPill.setElevation(dp(24));
         zoomPill.setVisibility(View.GONE);
         zoomPill.setOnClickListener(v -> sketchView.fitContentOrReset());
         overlayRoot.addView(zoomPill);
@@ -1053,7 +1107,7 @@ public class OverlayService extends Service {
         convertNowPill.setTextColor(palette.activePillText);
         convertNowPill.setBackground(makeRoundedBg(palette.activePillBg, dp(999), palette.border, dp(1)));
         convertNowPill.setPadding(dp(14), dp(8), dp(14), dp(8));
-        convertNowPill.setElevation(dp(12));
+        convertNowPill.setElevation(dp(26));
         convertNowPill.setVisibility(View.GONE);
         convertNowPill.setOnClickListener(v -> sketchView.flushInkBufferNow());
         FrameLayout.LayoutParams cnp = new FrameLayout.LayoutParams(
@@ -1090,9 +1144,10 @@ public class OverlayService extends Service {
         ocrLp.bottomMargin = dp(26);
         overlayRoot.addView(ocrBar, ocrLp);
 
-        // Adaptive dock & popovers
+        // Adaptive dock & popovers (strictly elevated above SketchView's built-in Wrist Rest)
         dockContainer = new LinearLayout(this);
         dockContainer.setGravity(Gravity.CENTER);
+        dockContainer.setElevation(dp(26));
 
         dockPill = buildEspressoDock();
         penPopover = buildPenPopover();
@@ -1128,103 +1183,13 @@ public class OverlayService extends Service {
         refreshBoardsPopoverUi();
         refreshStylePopoverUi();
         updateHistoryButtons(sketchView.canUndo(), sketchView.canRedo());
-        updateWristRestVisibilityAndSize();
-    }
-
-    private LinearLayout buildWristRestShield() {
-        LinearLayout shield = new LinearLayout(this);
-        shield.setOrientation(LinearLayout.VERTICAL);
-        shield.setBackground(makeRoundedBg(0xE62B2014, dp(18), palette.dockBorder, dp(1)));
-        shield.setElevation(dp(6));
-
-        LinearLayout handleBar = new LinearLayout(this);
-        handleBar.setOrientation(LinearLayout.VERTICAL);
-        handleBar.setGravity(Gravity.CENTER);
-        handleBar.setPadding(0, dp(8), 0, dp(6));
-
-        View grip = new View(this);
-        grip.setBackground(makeRoundedBg(0x88E4C7AB, dp(999), 0, 0));
-        handleBar.addView(grip, new LinearLayout.LayoutParams(dp(44), dp(4)));
-
-        TextView label = new TextView(this);
-        label.setText("Wrist Rest — drag top bar to resize");
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        label.setTextColor(ThemePalette.CHAMPAGNE);
-        LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        lblLp.topMargin = dp(5);
-        handleBar.addView(label, lblLp);
-
-        handleBar.setOnTouchListener(new View.OnTouchListener() {
-            private float startRawY;
-            private int startHeight;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                int screenH = Math.max(1, getScreenBounds().height());
-                int minH = Math.round(screenH * BubblePrefs.MIN_WRIST_REST_FRACTION);
-                int maxH = Math.round(screenH * BubblePrefs.MAX_WRIST_REST_FRACTION);
-
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        startRawY = event.getRawY();
-                        startHeight = wristRestShield.getHeight();
-                        return true;
-                    case MotionEvent.ACTION_MOVE: {
-                        int deltaUp = Math.round(startRawY - event.getRawY());
-                        int newH = clamp(startHeight + deltaUp, minH, maxH);
-                        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wristRestShield.getLayoutParams();
-                        lp.height = newH;
-                        wristRestShield.setLayoutParams(lp);
-                        prefs.setWristRestFraction((float) newH / screenH);
-                        return true;
-                    }
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        return true;
-                    default:
-                        return false;
-                }
-            }
-        });
-        shield.addView(handleBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        ));
-
-        View padBody = new View(this);
-        padBody.setOnTouchListener((v, event) -> true);
-        shield.addView(padBody, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-        ));
-        return shield;
-    }
-
-    private void updateWristRestVisibilityAndSize() {
-        if (wristRestShield == null || sketchView == null) {
-            return;
-        }
-        boolean show = !sketchView.isLiveMode() && prefs.isWristRestEnabled();
-        wristRestShield.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) {
-            int screenH = Math.max(1, getScreenBounds().height());
-            int h = Math.round(screenH * prefs.getWristRestFraction());
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wristRestShield.getLayoutParams();
-            lp.height = h;
-            lp.gravity = Gravity.BOTTOM;
-            wristRestShield.setLayoutParams(lp);
-        }
     }
 
     private LinearLayout buildTextPromptBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackground(makeRoundedBg(palette.card, dp(20), palette.border, dp(1)));
-        bar.setElevation(dp(20));
+        bar.setElevation(dp(30));
         bar.setPadding(dp(14), dp(12), dp(14), dp(12));
 
         textPromptHeader = new TextView(this);
@@ -1256,8 +1221,75 @@ public class OverlayService extends Service {
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
         ilp.topMargin = dp(8);
-        ilp.bottomMargin = dp(10);
+        ilp.bottomMargin = dp(8);
         bar.addView(textPromptInput, ilp);
+
+        // Compact typography bar (Font size -/+, Font style cycle, B / I)
+        LinearLayout fontRow = new LinearLayout(this);
+        fontRow.setOrientation(LinearLayout.HORIZONTAL);
+        fontRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView minusBtn = makeChipButton("−");
+        minusBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        minusBtn.setOnClickListener(v -> {
+            pendingTextSizeSp = FontRegistry.clampSizeSp(pendingTextSizeSp - 2f);
+            refreshTextPromptFontRow();
+        });
+        fontRow.addView(minusBtn, glyphParams(4));
+
+        textFontSizeLabel = new TextView(this);
+        textFontSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        textFontSizeLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        textFontSizeLabel.setTextColor(palette.textPrimary);
+        textFontSizeLabel.setGravity(Gravity.CENTER);
+        fontRow.addView(textFontSizeLabel, new LinearLayout.LayoutParams(dp(42), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView plusBtn = makeChipButton("+");
+        plusBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        plusBtn.setOnClickListener(v -> {
+            pendingTextSizeSp = FontRegistry.clampSizeSp(pendingTextSizeSp + 2f);
+            refreshTextPromptFontRow();
+        });
+        fontRow.addView(plusBtn, glyphParams(6));
+
+        textFontStyleBtn = makeChipButton("Neat Print");
+        textFontStyleBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        textFontStyleBtn.setOnClickListener(v -> {
+            FontRegistry.FontStyle[] all = FontRegistry.FontStyle.values();
+            FontRegistry.FontStyle cur = FontRegistry.fromId(pendingFontStyleId);
+            int next = (cur.ordinal() + 1) % all.length;
+            pendingFontStyleId = all[next].id;
+            refreshTextPromptFontRow();
+        });
+        fontRow.addView(textFontStyleBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        textBoldBtn = makeChipButton("B");
+        textBoldBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        textBoldBtn.setOnClickListener(v -> {
+            pendingFontBold = !pendingFontBold;
+            refreshTextPromptFontRow();
+        });
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.setMarginStart(dp(4));
+        fontRow.addView(textBoldBtn, bLp);
+
+        textItalicBtn = makeChipButton("I");
+        textItalicBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        textItalicBtn.setOnClickListener(v -> {
+            pendingFontItalic = !pendingFontItalic;
+            refreshTextPromptFontRow();
+        });
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        iLp.setMarginStart(dp(4));
+        fontRow.addView(textItalicBtn, iLp);
+
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fLp.bottomMargin = dp(10);
+        bar.addView(fontRow, fLp);
+        refreshTextPromptFontRow();
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -1283,6 +1315,34 @@ public class OverlayService extends Service {
 
         bar.addView(actions);
         return bar;
+    }
+
+    private void refreshTextPromptFontRow() {
+        if (textFontSizeLabel != null) {
+            textFontSizeLabel.setText(Math.round(pendingTextSizeSp) + "pt");
+        }
+        if (textFontStyleBtn != null) {
+            FontRegistry.FontStyle fs = FontRegistry.fromId(pendingFontStyleId);
+            textFontStyleBtn.setText(fs.label);
+            textFontStyleBtn.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+            textFontStyleBtn.setTextColor(palette.textPrimary);
+            textFontStyleBtn.setBackground(makeRoundedBg(palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (textBoldBtn != null) {
+            textBoldBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            textBoldBtn.setTextColor(pendingFontBold ? palette.activePillText : palette.textPrimary);
+            textBoldBtn.setBackground(makeRoundedBg(
+                    pendingFontBold ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (textItalicBtn != null) {
+            textItalicBtn.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
+            textItalicBtn.setTextColor(pendingFontItalic ? palette.activePillText : palette.textPrimary);
+            textItalicBtn.setBackground(makeRoundedBg(
+                    pendingFontItalic ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (textPromptInput != null) {
+            textPromptInput.setTypeface(FontRegistry.getTypeface(pendingFontStyleId, pendingFontBold, pendingFontItalic));
+        }
     }
 
     private LinearLayout buildOcrBar() {
@@ -1566,6 +1626,11 @@ public class OverlayService extends Service {
         textPromptEditMode = false;
         pendingTextWorldX = worldX;
         pendingTextWorldY = worldY;
+        pendingTextSizeSp = prefs.getDefaultFontSizeSp();
+        pendingFontStyleId = prefs.getDefaultFontStyleId();
+        pendingFontBold = prefs.isDefaultFontBold();
+        pendingFontItalic = prefs.isDefaultFontItalic();
+        refreshTextPromptFontRow();
         if (textPromptHeader != null) textPromptHeader.setText("Add Text Label");
         if (textPromptActionBtn != null) textPromptActionBtn.setText("Add");
         textPromptInput.setText("");
@@ -1579,6 +1644,13 @@ public class OverlayService extends Service {
         closePopovers();
         dismissOcrBar();
         textPromptEditMode = true;
+        if (sketchView != null) {
+            pendingTextSizeSp = sketchView.getSelectedTextSizeSp();
+            pendingFontStyleId = sketchView.getSelectedTextFontId();
+            pendingFontBold = sketchView.isSelectedTextBold();
+            pendingFontItalic = sketchView.isSelectedTextItalic();
+        }
+        refreshTextPromptFontRow();
         if (textPromptHeader != null) textPromptHeader.setText("Edit Text");
         if (textPromptActionBtn != null) textPromptActionBtn.setText("Save");
         textPromptInput.setText(currentText != null ? currentText : "");
@@ -1608,9 +1680,15 @@ public class OverlayService extends Service {
 
     private void commitTextPrompt() {
         if (textPromptInput != null && sketchView != null) {
+            prefs.setDefaultFontSizeSp(pendingTextSizeSp);
+            prefs.setDefaultFontStyleId(pendingFontStyleId);
+            prefs.setDefaultFontBold(pendingFontBold);
+            prefs.setDefaultFontItalic(pendingFontItalic);
+            sketchView.setDefaultTextStyle(pendingTextSizeSp, pendingFontStyleId, pendingFontBold, pendingFontItalic);
             String value = textPromptInput.getText().toString();
             if (textPromptEditMode) {
                 sketchView.editSelectedText(value);
+                sketchView.applySelectedTextStyle(pendingTextSizeSp, pendingFontStyleId, pendingFontBold, pendingFontItalic);
             } else if (!value.trim().isEmpty()) {
                 sketchView.addTextLabel(value, pendingTextWorldX, pendingTextWorldY);
             }
@@ -1835,32 +1913,60 @@ public class OverlayService extends Service {
 
     private LinearLayout buildPenPopover() {
         LinearLayout pop = new LinearLayout(this);
-        pop.setOrientation(LinearLayout.HORIZONTAL);
-        pop.setGravity(Gravity.CENTER_VERTICAL);
+        pop.setOrientation(LinearLayout.VERTICAL);
         pop.setBackground(makeRoundedBg(palette.card, dp(20), palette.border, dp(1)));
-        pop.setElevation(dp(16));
-        pop.setPadding(dp(8), dp(6), dp(8), dp(6));
+        pop.setElevation(dp(28));
+        pop.setPadding(dp(10), dp(10), dp(10), dp(10));
+
+        penEngineRows.clear();
+        penEngineSwatches.clear();
+        penEngineLabels.clear();
 
         SketchView.PenEngine[] engines = SketchView.PenEngine.values();
-        for (int i = 0; i < engines.length; i++) {
-            final SketchView.PenEngine engine = engines[i];
-            TextView tv = makeChipButton(engine.label);
-            tv.setOnClickListener(v -> {
-                prefs.setPenEngineName(engine.name());
-                sketchView.setPenEngine(engine);
-                selectTool(SketchView.Tool.PEN);
-                refreshEngineMenusUi();
-                closePopovers();
-            });
-            penEngineButtons.put(engine, tv);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-            );
-            if (i < engines.length - 1) {
-                lp.setMarginEnd(dp(6));
+        for (int r = 0; r < engines.length; r += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 2 && (r + c) < engines.length; c++) {
+                final SketchView.PenEngine engine = engines[r + c];
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(8), dp(6), dp(10), dp(6));
+
+                PenSwatchView swatch = new PenSwatchView(this, engine, palette.textPrimary);
+                card.addView(swatch, new LinearLayout.LayoutParams(dp(44), dp(22)));
+
+                TextView label = new TextView(this);
+                label.setText(engine.label);
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                label.setSingleLine(true);
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                );
+                llp.setMarginStart(dp(6));
+                card.addView(label, llp);
+
+                card.setOnClickListener(v -> {
+                    prefs.setPenEngineName(engine.name());
+                    sketchView.setPenEngine(engine);
+                    selectTool(SketchView.Tool.PEN);
+                    refreshEngineMenusUi();
+                    closePopovers();
+                });
+
+                penEngineRows.put(engine, card);
+                penEngineSwatches.put(engine, swatch);
+                penEngineLabels.put(engine, label);
+
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(122), LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (c == 0) clp.setMarginEnd(dp(6));
+                row.addView(card, clp);
             }
-            pop.addView(tv, lp);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (r + 2 < engines.length) rlp.bottomMargin = dp(6);
+            pop.addView(row, rlp);
         }
         return pop;
     }
@@ -1992,7 +2098,6 @@ public class OverlayService extends Service {
                     sketchView.setBoardMode(mode);
                     refreshBoardsPopoverUi();
                     refreshStylePopoverUi();
-                    updateWristRestVisibilityAndSize();
                 });
 
                 boardCards.put(mode, card);
@@ -2083,7 +2188,10 @@ public class OverlayService extends Service {
         // Wrist Rest shield switch (non-Live boards)
         wristRestToggleRow = makeToggleRow("Wrist Rest", prefs.isWristRestEnabled(), (buttonView, checked) -> {
             prefs.setWristRestEnabled(checked);
-            updateWristRestVisibilityAndSize();
+            if (sketchView != null) {
+                sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+                sketchView.setWristRestEnabled(checked);
+            }
         });
         wristRestSwitch = (Switch) wristRestToggleRow.getChildAt(1);
         pop.addView(wristRestToggleRow);
@@ -2240,17 +2348,25 @@ public class OverlayService extends Service {
             return;
         }
         SketchView.PenEngine activePen = sketchView.getPenEngine();
-        for (Map.Entry<SketchView.PenEngine, TextView> e : penEngineButtons.entrySet()) {
-            boolean active = (e.getKey() == activePen);
-            TextView tv = e.getValue();
-            tv.setTextColor(active ? palette.activePillText : palette.textPrimary);
-            tv.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
-            tv.setBackground(makeRoundedBg(
+        for (Map.Entry<SketchView.PenEngine, LinearLayout> e : penEngineRows.entrySet()) {
+            SketchView.PenEngine eng = e.getKey();
+            boolean active = (eng == activePen);
+            LinearLayout card = e.getValue();
+            card.setBackground(makeRoundedBg(
                     active ? palette.activePillBg : palette.elevated,
-                    dp(999),
+                    dp(12),
                     active ? 0 : palette.border,
                     active ? 0 : dp(1)
             ));
+            TextView tv = penEngineLabels.get(eng);
+            if (tv != null) {
+                tv.setTextColor(active ? palette.activePillText : palette.textPrimary);
+                tv.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+            }
+            PenSwatchView sw = penEngineSwatches.get(eng);
+            if (sw != null) {
+                sw.setStrokeColor(active ? palette.activePillText : palette.textPrimary);
+            }
         }
 
         SketchView.HighlighterEngine activeHl = sketchView.getHighlighterEngine();
@@ -2952,8 +3068,29 @@ public class OverlayService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return windowManager.getMaximumWindowMetrics().getBounds();
         }
-        DisplayMetrics dm = getResources().getDisplayMetrics();
+        DisplayMetrics dm = Resources.getSystem().getDisplayMetrics();
         return new Rect(0, 0, dm.widthPixels, dm.heightPixels);
+    }
+
+    private Rect getLiveVisibleBounds() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                WindowMetrics metrics = windowManager.getCurrentWindowMetrics();
+                Rect b = metrics.getBounds();
+                android.graphics.Insets insets = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                );
+                return new Rect(
+                        b.left + insets.left,
+                        b.top + insets.top,
+                        Math.max(b.left + insets.left + 1, b.right - insets.right),
+                        Math.max(b.top + insets.top + 1, b.bottom - insets.bottom)
+                );
+            } catch (RuntimeException ignored) {
+            }
+        }
+        DisplayMetrics dm = Resources.getSystem().getDisplayMetrics();
+        return new Rect(0, dp(24), dm.widthPixels, Math.max(dp(120), dm.heightPixels - dp(24)));
     }
 
     private void removeViewSafely(View view, boolean isAdded) {

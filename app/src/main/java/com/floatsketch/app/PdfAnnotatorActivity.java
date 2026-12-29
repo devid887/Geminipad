@@ -1,6 +1,7 @@
 package com.floatsketch.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -151,6 +152,13 @@ public class PdfAnnotatorActivity extends Activity {
     private ColorStudioView colorStudio;
     private boolean colorStudioRecolorsSelection = false;
     private LinearLayout inkToTextMenu;
+    private LinearLayout penMenu;
+    private final java.util.Map<SketchView.PenEngine, LinearLayout> penEngineRows =
+            new java.util.EnumMap<>(SketchView.PenEngine.class);
+    private final java.util.Map<SketchView.PenEngine, PenSwatchView> penEngineSwatches =
+            new java.util.EnumMap<>(SketchView.PenEngine.class);
+    private final java.util.Map<SketchView.PenEngine, TextView> penEngineLabels =
+            new java.util.EnumMap<>(SketchView.PenEngine.class);
     private LinearLayout marginsMenu;
     private FrameLayout cropOverlay;
     private CropOverlayView cropOverlayView;
@@ -165,6 +173,15 @@ public class PdfAnnotatorActivity extends Activity {
     private LinearLayout textPromptBar;
     private EditText textPromptInput;
     private TextView textPromptActionBtn;
+    private TextView blockFontSizeLabel;
+    private SeekBar blockFontSizeSeek;
+    private TextView blockFontStyleBtn;
+    private TextView blockBoldBtn;
+    private TextView blockItalicBtn;
+    private float pendingBlockSizeSp = FontRegistry.DEFAULT_SIZE_SP;
+    private String pendingBlockFontId = FontRegistry.FontStyle.NEAT_PRINT.id;
+    private boolean pendingBlockBold = false;
+    private boolean pendingBlockItalic = false;
     private boolean textPromptEditMode = false;
     private float pendingTextX;
     private float pendingTextY;
@@ -485,6 +502,12 @@ public class PdfAnnotatorActivity extends Activity {
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setInkColor(readingMode == SmartDarkFilter.Mode.SMART_DARK ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
         sketchView.setPalmGuardEnabled(prefs.isPalmGuardEnabled());
+        sketchView.setWristRestEnabled(prefs.isWristRestEnabled());
+        sketchView.setWristRestHeightDp(prefs.getWristRestHeightDp());
+        sketchView.setOnWristRestHeightChangeListener(heightDp -> prefs.setWristRestHeightDp(heightDp));
+        sketchView.setDefaultTextStyle(
+                prefs.getDefaultFontSizeSp(), prefs.getDefaultFontStyleId(),
+                prefs.isDefaultFontBold(), prefs.isDefaultFontItalic());
         sketchView.setOnHistoryChangeListener((canUndo, canRedo) -> {
             if (undoBtn != null) { undoBtn.setEnabled(canUndo); undoBtn.setAlpha(canUndo ? 1f : 0.35f); }
             if (redoBtn != null) { redoBtn.setEnabled(canRedo); redoBtn.setAlpha(canRedo ? 1f : 0.35f); }
@@ -513,7 +536,7 @@ public class PdfAnnotatorActivity extends Activity {
         selectionPill.setOrientation(LinearLayout.HORIZONTAL);
         selectionPill.setGravity(Gravity.CENTER_VERTICAL);
         selectionPill.setBackground(makeRounded(palette.card, dp(999), palette.border, dp(1)));
-        selectionPill.setElevation(dp(16));
+        selectionPill.setElevation(dp(28));
         selectionPill.setPadding(dp(6), dp(5), dp(6), dp(5));
         selectionPill.setVisibility(View.GONE);
         stage.addView(selectionPill, new FrameLayout.LayoutParams(
@@ -527,7 +550,7 @@ public class PdfAnnotatorActivity extends Activity {
         convertNowPill.setTextColor(palette.activePillText);
         convertNowPill.setBackground(makeRounded(palette.activePillBg, dp(999), palette.border, dp(1)));
         convertNowPill.setPadding(dp(14), dp(8), dp(14), dp(8));
-        convertNowPill.setElevation(dp(10));
+        convertNowPill.setElevation(dp(26));
         convertNowPill.setVisibility(View.GONE);
         convertNowPill.setOnClickListener(v -> sketchView.flushInkBufferNow());
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
@@ -544,18 +567,27 @@ public class PdfAnnotatorActivity extends Activity {
             }
             updateColorDot();
         });
+        colorStudio.setElevation(dp(28));
         colorStudio.setVisibility(View.GONE);
         stage.addView(colorStudio, bottomPopoverLp());
 
+        penMenu = buildPenMenu();
+        penMenu.setElevation(dp(28));
+        penMenu.setVisibility(View.GONE);
+        stage.addView(penMenu, bottomPopoverLp());
+
         inkToTextMenu = buildInkToTextMenu();
+        inkToTextMenu.setElevation(dp(28));
         inkToTextMenu.setVisibility(View.GONE);
         stage.addView(inkToTextMenu, bottomPopoverLp());
 
         marginsMenu = buildMarginsMenu();
+        marginsMenu.setElevation(dp(28));
         marginsMenu.setVisibility(View.GONE);
         stage.addView(marginsMenu, bottomPopoverLp());
 
         eraserMenu = buildEraserMenu();
+        eraserMenu.setElevation(dp(28));
         eraserMenu.setVisibility(View.GONE);
         stage.addView(eraserMenu, bottomPopoverLp());
 
@@ -579,6 +611,7 @@ public class PdfAnnotatorActivity extends Activity {
                 stickerDrawer.setVisibility(View.GONE);
             }
         });
+        stickerDrawer.setElevation(dp(28));
         stickerDrawer.setVisibility(View.GONE);
         FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -587,6 +620,7 @@ public class PdfAnnotatorActivity extends Activity {
         stage.addView(stickerDrawer, sdLp);
 
         textPromptBar = buildTextPromptBar();
+        textPromptBar.setElevation(dp(30));
         textPromptBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
@@ -594,6 +628,7 @@ public class PdfAnnotatorActivity extends Activity {
         stage.addView(textPromptBar, tpLp);
 
         ocrBar = buildOcrBar();
+        ocrBar.setElevation(dp(28));
         ocrBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams oLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -604,9 +639,10 @@ public class PdfAnnotatorActivity extends Activity {
         column.addView(stage, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom annotation dock
+        // Bottom annotation dock (strictly elevated >= 24dp above SketchView Wrist Rest)
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setBackgroundColor(palette.card);
+        scroll.setElevation(dp(26));
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -617,8 +653,19 @@ public class PdfAnnotatorActivity extends Activity {
         readModePill.setOnClickListener(v -> toggleReadMode());
         row.addView(readModePill, gap(6));
 
-        penBtn = makeIcon(IconGlyphView.Glyph.PEN, "Margin pen", 34);
-        penBtn.setOnClickListener(v -> selectAnnotateTool(SketchView.Tool.PEN, null));
+        penBtn = makeIcon(IconGlyphView.Glyph.PEN, "Margin pen (tap again for 6 pen engines)", 34);
+        penBtn.setOnClickListener(v -> {
+            if (!readMode && sketchView.getTool() == SketchView.Tool.PEN) {
+                togglePopover(penMenu);
+            } else {
+                selectAnnotateTool(SketchView.Tool.PEN, null);
+            }
+        });
+        penBtn.setOnLongClickListener(v -> {
+            selectAnnotateTool(SketchView.Tool.PEN, null);
+            togglePopover(penMenu);
+            return true;
+        });
         row.addView(penBtn, gap(3));
 
         inkToTextBtn = makeIcon(IconGlyphView.Glyph.WRITE_TEXT, "Active Ink-to-Text mode (A✎)", 34);
@@ -707,16 +754,96 @@ public class PdfAnnotatorActivity extends Activity {
         root.addView(column);
 
         pageGridOverlay = buildPageGridOverlay();
+        pageGridOverlay.setElevation(dp(32));
         pageGridOverlay.setVisibility(View.GONE);
         root.addView(pageGridOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         cropOverlay = buildCropOverlay();
+        cropOverlay.setElevation(dp(32));
         cropOverlay.setVisibility(View.GONE);
         root.addView(cropOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         return root;
+    }
+
+    private LinearLayout buildPenMenu() {
+        LinearLayout pop = new LinearLayout(this);
+        pop.setOrientation(LinearLayout.VERTICAL);
+        pop.setBackground(makeRounded(palette.card, dp(20), palette.border, dp(1)));
+        pop.setPadding(dp(10), dp(10), dp(10), dp(10));
+
+        penEngineRows.clear();
+        penEngineSwatches.clear();
+        penEngineLabels.clear();
+
+        SketchView.PenEngine[] engines = SketchView.PenEngine.values();
+        for (int r = 0; r < engines.length; r += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 2 && (r + c) < engines.length; c++) {
+                final SketchView.PenEngine engine = engines[r + c];
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(8), dp(7), dp(10), dp(7));
+
+                PenSwatchView sw = new PenSwatchView(this, engine, palette.textPrimary);
+                card.addView(sw, new LinearLayout.LayoutParams(dp(44), dp(22)));
+
+                TextView lbl = new TextView(this);
+                lbl.setText(engine.label);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                lbl.setSingleLine(true);
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                llp.setMarginStart(dp(6));
+                card.addView(lbl, llp);
+
+                card.setOnClickListener(v -> {
+                    prefs.setPenEngineName(engine.name());
+                    sketchView.setPenEngine(engine);
+                    readMode = false;
+                    sketchView.setTool(SketchView.Tool.PEN);
+                    refreshPenMenuUi();
+                    closePopovers();
+                    refreshToolbarState();
+                });
+
+                penEngineRows.put(engine, card);
+                penEngineSwatches.put(engine, sw);
+                penEngineLabels.put(engine, lbl);
+
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(124), LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (c == 0) clp.setMarginEnd(dp(6));
+                row.addView(card, clp);
+            }
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (r + 2 < engines.length) rlp.bottomMargin = dp(6);
+            pop.addView(row, rlp);
+        }
+        refreshPenMenuUi();
+        return pop;
+    }
+
+    private void refreshPenMenuUi() {
+        if (sketchView == null) return;
+        SketchView.PenEngine activePen = sketchView.getPenEngine();
+        for (java.util.Map.Entry<SketchView.PenEngine, LinearLayout> e : penEngineRows.entrySet()) {
+            SketchView.PenEngine eng = e.getKey();
+            boolean active = (eng == activePen);
+            e.getValue().setBackground(makeRounded(
+                    active ? palette.activePillBg : palette.elevated, dp(12), palette.border, active ? 0 : dp(1)));
+            TextView tv = penEngineLabels.get(eng);
+            if (tv != null) {
+                tv.setTextColor(active ? palette.activePillText : palette.textPrimary);
+                tv.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+            }
+            PenSwatchView sw = penEngineSwatches.get(eng);
+            if (sw != null) sw.setStrokeColor(active ? palette.activePillText : palette.textPrimary);
+        }
     }
 
     // ==================== INK-TO-TEXT ====================
@@ -1658,7 +1785,7 @@ public class PdfAnnotatorActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackground(makeRounded(palette.card, dp(20), palette.border, dp(1)));
-        bar.setElevation(dp(18));
+        bar.setElevation(dp(30));
         bar.setPadding(dp(14), dp(12), dp(14), dp(12));
 
         textPromptInput = new EditText(this);
@@ -1671,12 +1798,99 @@ public class PdfAnnotatorActivity extends Activity {
         textPromptInput.setPadding(dp(12), dp(10), dp(12), dp(10));
         bar.addView(textPromptInput);
 
+        // Font style & B / I row
+        LinearLayout styleRow = new LinearLayout(this);
+        styleRow.setOrientation(LinearLayout.HORIZONTAL);
+        styleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = dp(8);
+
+        blockFontStyleBtn = makePill("Neat Print ▾", false);
+        blockFontStyleBtn.setOnClickListener(v -> showFontPickerDialog(pendingBlockFontId, chosenId -> {
+            pendingBlockFontId = chosenId;
+            refreshBlockFontUi();
+        }));
+        styleRow.addView(blockFontStyleBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        blockBoldBtn = makePill("B", pendingBlockBold);
+        blockBoldBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        blockBoldBtn.setOnClickListener(v -> {
+            pendingBlockBold = !pendingBlockBold;
+            refreshBlockFontUi();
+        });
+        LinearLayout.LayoutParams bLp = gap(4);
+        bLp.setMarginStart(dp(6));
+        styleRow.addView(blockBoldBtn, bLp);
+
+        blockItalicBtn = makePill("I", pendingBlockItalic);
+        blockItalicBtn.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
+        blockItalicBtn.setOnClickListener(v -> {
+            pendingBlockItalic = !pendingBlockItalic;
+            refreshBlockFontUi();
+        });
+        styleRow.addView(blockItalicBtn);
+        bar.addView(styleRow, srLp);
+
+        // Font size slider + - / + stepper (10pt to 64pt)
+        LinearLayout sizeRow = new LinearLayout(this);
+        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
+        sizeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams szLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        szLp.topMargin = dp(8);
+
+        TextView minus = makePill("−", false);
+        minus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        minus.setOnClickListener(v -> {
+            pendingBlockSizeSp = FontRegistry.clampSizeSp(pendingBlockSizeSp - 2f);
+            refreshBlockFontUi();
+        });
+        sizeRow.addView(minus, gap(4));
+
+        blockFontSizeSeek = new SeekBar(this);
+        blockFontSizeSeek.setMax(Math.round(FontRegistry.MAX_SIZE_SP - FontRegistry.MIN_SIZE_SP));
+        blockFontSizeSeek.setProgress(Math.round(pendingBlockSizeSp - FontRegistry.MIN_SIZE_SP));
+        blockFontSizeSeek.setProgressTintList(ColorStateList.valueOf(palette.activePillBg));
+        blockFontSizeSeek.setThumbTintList(ColorStateList.valueOf(palette.activePillBg));
+        blockFontSizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) {
+                    pendingBlockSizeSp = FontRegistry.MIN_SIZE_SP + progress;
+                    refreshBlockFontUi();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        sizeRow.addView(blockFontSizeSeek, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView plus = makePill("+", false);
+        plus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        plus.setOnClickListener(v -> {
+            pendingBlockSizeSp = FontRegistry.clampSizeSp(pendingBlockSizeSp + 2f);
+            refreshBlockFontUi();
+        });
+        LinearLayout.LayoutParams pLp = gap(6);
+        pLp.setMarginStart(dp(4));
+        sizeRow.addView(plus, pLp);
+
+        blockFontSizeLabel = new TextView(this);
+        blockFontSizeLabel.setText(Math.round(pendingBlockSizeSp) + "pt");
+        blockFontSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        blockFontSizeLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        blockFontSizeLabel.setTextColor(palette.textPrimary);
+        blockFontSizeLabel.setGravity(Gravity.END);
+        sizeRow.addView(blockFontSizeLabel, new LinearLayout.LayoutParams(dp(38), LinearLayout.LayoutParams.WRAP_CONTENT));
+        bar.addView(sizeRow, szLp);
+
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.END);
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(8);
+        alp.topMargin = dp(10);
 
         TextView cancel = makePill("Cancel", false);
         cancel.setOnClickListener(v -> hideTextPrompt());
@@ -1684,9 +1898,15 @@ public class PdfAnnotatorActivity extends Activity {
 
         textPromptActionBtn = makePill("Add", true);
         textPromptActionBtn.setOnClickListener(v -> {
+            prefs.setDefaultFontSizeSp(pendingBlockSizeSp);
+            prefs.setDefaultFontStyleId(pendingBlockFontId);
+            prefs.setDefaultFontBold(pendingBlockBold);
+            prefs.setDefaultFontItalic(pendingBlockItalic);
+            sketchView.setDefaultTextStyle(pendingBlockSizeSp, pendingBlockFontId, pendingBlockBold, pendingBlockItalic);
             String txt = textPromptInput.getText().toString();
             if (textPromptEditMode) {
                 sketchView.editSelectedText(txt);
+                sketchView.applySelectedTextStyle(pendingBlockSizeSp, pendingBlockFontId, pendingBlockBold, pendingBlockItalic);
             } else if (!txt.trim().isEmpty()) {
                 sketchView.addTextLabel(txt, pendingTextX, pendingTextY);
             }
@@ -1694,7 +1914,85 @@ public class PdfAnnotatorActivity extends Activity {
         });
         actions.addView(textPromptActionBtn);
         bar.addView(actions, alp);
+        refreshBlockFontUi();
         return bar;
+    }
+
+    private interface FontPickedListener {
+        void onFontPicked(String fontStyleId);
+    }
+
+    private void showFontPickerDialog(String currentId, FontPickedListener listener) {
+        FontRegistry.FontStyle[] all = FontRegistry.FontStyle.values();
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setBackgroundColor(palette.bg);
+        list.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Choose Font Style")
+                .setView(list)
+                .setNegativeButton("Close", null)
+                .create();
+
+        for (FontRegistry.FontStyle fs : all) {
+            boolean active = fs.id.equals(currentId);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackground(makeRounded(
+                    active ? palette.activePillBg : palette.card, dp(12), palette.border, dp(1)));
+
+            TextView name = new TextView(this);
+            name.setText(fs.label);
+            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            name.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+            name.setTextColor(active ? palette.activePillText : palette.textPrimary);
+            row.addView(name);
+
+            TextView preview = new TextView(this);
+            preview.setText("The quick brown fox jumps · F = ma");
+            preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            preview.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+            preview.setTextColor(active ? palette.activePillText : palette.textSecondary);
+            row.addView(preview);
+
+            row.setOnClickListener(v -> {
+                listener.onFontPicked(fs.id);
+                dialog.dismiss();
+            });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(8);
+            list.addView(row, rlp);
+        }
+        dialog.show();
+    }
+
+    private void refreshBlockFontUi() {
+        if (blockFontSizeLabel != null) blockFontSizeLabel.setText(Math.round(pendingBlockSizeSp) + "pt");
+        if (blockFontSizeSeek != null) {
+            int p = Math.max(0, Math.min(blockFontSizeSeek.getMax(), Math.round(pendingBlockSizeSp - FontRegistry.MIN_SIZE_SP)));
+            if (blockFontSizeSeek.getProgress() != p) blockFontSizeSeek.setProgress(p);
+        }
+        if (blockFontStyleBtn != null) {
+            FontRegistry.FontStyle fs = FontRegistry.fromId(pendingBlockFontId);
+            blockFontStyleBtn.setText(fs.label + " ▾");
+            blockFontStyleBtn.setTypeface(FontRegistry.getTypeface(fs.id, false, false));
+        }
+        if (blockBoldBtn != null) {
+            blockBoldBtn.setTextColor(pendingBlockBold ? palette.activePillText : palette.textPrimary);
+            blockBoldBtn.setBackground(makeRounded(
+                    pendingBlockBold ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (blockItalicBtn != null) {
+            blockItalicBtn.setTextColor(pendingBlockItalic ? palette.activePillText : palette.textPrimary);
+            blockItalicBtn.setBackground(makeRounded(
+                    pendingBlockItalic ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
+        }
+        if (textPromptInput != null) {
+            textPromptInput.setTypeface(FontRegistry.getTypeface(pendingBlockFontId, pendingBlockBold, pendingBlockItalic));
+        }
     }
 
     private void showTextPrompt(float wx, float wy) {
@@ -1702,6 +2000,11 @@ public class PdfAnnotatorActivity extends Activity {
         textPromptEditMode = false;
         pendingTextX = wx;
         pendingTextY = wy;
+        pendingBlockSizeSp = prefs.getDefaultFontSizeSp();
+        pendingBlockFontId = prefs.getDefaultFontStyleId();
+        pendingBlockBold = prefs.isDefaultFontBold();
+        pendingBlockItalic = prefs.isDefaultFontItalic();
+        refreshBlockFontUi();
         textPromptInput.setText("");
         if (textPromptActionBtn != null) textPromptActionBtn.setText("Add");
         textPromptBar.setVisibility(View.VISIBLE);
@@ -1713,6 +2016,13 @@ public class PdfAnnotatorActivity extends Activity {
     private void showEditTextPrompt(String currentText) {
         closePopovers();
         textPromptEditMode = true;
+        if (sketchView != null) {
+            pendingBlockSizeSp = sketchView.getSelectedTextSizeSp();
+            pendingBlockFontId = sketchView.getSelectedTextFontId();
+            pendingBlockBold = sketchView.isSelectedTextBold();
+            pendingBlockItalic = sketchView.isSelectedTextItalic();
+        }
+        refreshBlockFontUi();
         textPromptInput.setText(currentText != null ? currentText : "");
         textPromptInput.setSelection(textPromptInput.getText().length());
         if (textPromptActionBtn != null) textPromptActionBtn.setText("Save");
@@ -1892,6 +2202,7 @@ public class PdfAnnotatorActivity extends Activity {
         boolean show = (target.getVisibility() != View.VISIBLE);
         closePopovers();
         if (show) {
+            if (target == penMenu) refreshPenMenuUi();
             if (target == inkToTextMenu) refreshPackStatusUi();
             if (target == eraserMenu) refreshEraserMenuUi();
             target.setVisibility(View.VISIBLE);
@@ -2185,6 +2496,7 @@ public class PdfAnnotatorActivity extends Activity {
 
     private void closePopovers() {
         colorStudio.setVisibility(View.GONE);
+        if (penMenu != null) penMenu.setVisibility(View.GONE);
         inkToTextMenu.setVisibility(View.GONE);
         if (marginsMenu != null) marginsMenu.setVisibility(View.GONE);
         if (eraserMenu != null) eraserMenu.setVisibility(View.GONE);
@@ -2193,6 +2505,7 @@ public class PdfAnnotatorActivity extends Activity {
 
     private boolean isAnyPopoverOpen() {
         return colorStudio.getVisibility() == View.VISIBLE
+                || (penMenu != null && penMenu.getVisibility() == View.VISIBLE)
                 || inkToTextMenu.getVisibility() == View.VISIBLE
                 || (marginsMenu != null && marginsMenu.getVisibility() == View.VISIBLE)
                 || (eraserMenu != null && eraserMenu.getVisibility() == View.VISIBLE)

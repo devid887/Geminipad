@@ -296,6 +296,25 @@ public final class HandwritingEngine {
         }
     }
 
+    public static void deletePack(Context context, StatusCallback callback) {
+        try {
+            DigitalInkRecognitionModel model = getOrBuildModel();
+            if (model == null) {
+                postStatus(callback, PackState.NOT_DOWNLOADED, "Model not found");
+                return;
+            }
+            RemoteModelManager.getInstance().deleteDownloadedModel(model)
+                    .addOnSuccessListener(unused -> {
+                        cachedState = PackState.NOT_DOWNLOADED;
+                        postStatus(callback, PackState.NOT_DOWNLOADED, "Handwriting pack removed");
+                    })
+                    .addOnFailureListener(err ->
+                            postStatus(callback, cachedState, friendlyError("Could not delete pack", err)));
+        } catch (Throwable t) {
+            postStatus(callback, cachedState, friendlyError("Delete failed", t));
+        }
+    }
+
     public static void recognize(Context context, Ink ink, boolean offlineMode, Callback callback) {
         recognizeWithContext(context, ink, 0f, 0f, "", offlineMode, callback);
     }

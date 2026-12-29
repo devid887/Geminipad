@@ -43,6 +43,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.EnumMap;
@@ -53,10 +54,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FloatSketch v5.0 "Parchment & Espresso" Editorial Studio Dashboard.
- * Switches cleanly between:
- *  - Studio: Floating bubble designer, defaults, Offline Mode, Palm Guard & permissions
- *  - Library: Multi-page notebooks with thumbnails & PDF Reader/Annotator launcher
+ * FloatSketch v5.1.1 "Parchment & Espresso" Editorial Studio Dashboard (by DEV STUDIO).
+ * 3-tab bottom navigation:
+ *  - Library (default launch screen): Saved Notebooks & PDFs
+ *  - Studio: Strictly floating overlay controls, Quick-Draw QS mode & Bubble Designer
+ *  - Settings: Storage & Memory, Privacy & Offline Mode, Appearance & Workspace
  */
 public class MainActivity extends Activity {
 
@@ -66,8 +68,9 @@ public class MainActivity extends Activity {
     private static final int REQ_BACKUP_RESTORE = 504;
     private static final String STATE_TAB = "state_active_tab";
     private static final String STATE_SPLASH_SHOWN = "state_splash_shown";
-    private static final int TAB_STUDIO = 0;
-    private static final int TAB_LIBRARY = 1;
+    private static final int TAB_LIBRARY = 0;
+    private static final int TAB_STUDIO = 1;
+    private static final int TAB_SETTINGS = 2;
     private static final int FILTER_ALL = 0;
     private static final int FILTER_NOTEBOOKS = 1;
     private static final int FILTER_PDFS = 2;
@@ -78,19 +81,23 @@ public class MainActivity extends Activity {
 
     private BubblePrefs prefs;
     private ThemePalette palette;
-    private int activeTab = TAB_STUDIO;
+    private int activeTab = TAB_LIBRARY;
     private int libraryFilter = FILTER_ALL;
     private boolean splashShown = false;
 
     // Navigation containers
-    private ScrollView studioScroll;
     private ScrollView libraryScroll;
-    private LinearLayout navStudioBtn;
-    private IconGlyphView navStudioIcon;
-    private TextView navStudioLabel;
+    private ScrollView studioScroll;
+    private ScrollView settingsScroll;
     private LinearLayout navLibraryBtn;
     private IconGlyphView navLibraryIcon;
     private TextView navLibraryLabel;
+    private LinearLayout navStudioBtn;
+    private IconGlyphView navStudioIcon;
+    private TextView navStudioLabel;
+    private LinearLayout navSettingsBtn;
+    private IconGlyphView navSettingsIcon;
+    private TextView navSettingsLabel;
 
     // Studio controls
     private BubbleView previewBubble;
@@ -113,6 +120,15 @@ public class MainActivity extends Activity {
     private Switch offlineModeSwitch;
     private View aiConfigCard;
     private TextView packStatusPill;
+    private TextView deletePackBtn;
+
+    // Storage & memory readouts
+    private TextView storageNotebooksVal;
+    private TextView storagePdfsVal;
+    private TextView storageStickersVal;
+    private TextView storageCacheVal;
+    private TextView storageTotalVal;
+    private TextView ramUsageVal;
 
     // Library dynamic containers
     private TextView[] filterChips;
@@ -131,7 +147,7 @@ public class MainActivity extends Activity {
         wideScreen = getResources().getConfiguration().screenWidthDp >= 600;
 
         if (savedInstanceState != null) {
-            activeTab = savedInstanceState.getInt(STATE_TAB, TAB_STUDIO);
+            activeTab = savedInstanceState.getInt(STATE_TAB, TAB_LIBRARY);
             splashShown = savedInstanceState.getBoolean(STATE_SPLASH_SHOWN, false);
         }
 
@@ -182,6 +198,7 @@ public class MainActivity extends Activity {
         refreshStatus();
         refreshLibrary();
         checkHandwritingPack();
+        if (activeTab == TAB_SETTINGS) refreshStorageStatsAsync();
     }
 
     @Override
@@ -268,12 +285,15 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams frameLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
 
-        studioScroll = buildStudioPage();
         libraryScroll = buildLibraryPage();
+        studioScroll = buildStudioPage();
+        settingsScroll = buildSettingsPage();
 
+        contentFrame.addView(libraryScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         contentFrame.addView(studioScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        contentFrame.addView(libraryScroll, new FrameLayout.LayoutParams(
+        contentFrame.addView(settingsScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(contentFrame, frameLp);
 
@@ -285,7 +305,7 @@ public class MainActivity extends Activity {
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
             );
             contentFrame.setPadding(bars.left, bars.top, bars.right, 0);
-            bottomNav.setPadding(dp(18) + bars.left, dp(8), dp(18) + bars.right, dp(10) + bars.bottom);
+            bottomNav.setPadding(dp(12) + bars.left, dp(8), dp(12) + bars.right, dp(10) + bars.bottom);
             return insets;
         });
 
@@ -299,19 +319,21 @@ public class MainActivity extends Activity {
         nav.setBackgroundColor(palette.navBarBg);
         nav.setElevation(dp(8));
 
-        navStudioBtn = makeNavItem(IconGlyphView.Glyph.STUDIO, "Studio", () -> switchTab(TAB_STUDIO));
-        navStudioIcon = (IconGlyphView) navStudioBtn.getChildAt(0);
-        navStudioLabel = (TextView) navStudioBtn.getChildAt(1);
-
         navLibraryBtn = makeNavItem(IconGlyphView.Glyph.LIBRARY, "Library", () -> switchTab(TAB_LIBRARY));
         navLibraryIcon = (IconGlyphView) navLibraryBtn.getChildAt(0);
         navLibraryLabel = (TextView) navLibraryBtn.getChildAt(1);
 
-        LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        nav.addView(navStudioBtn, itemLp);
-        nav.addView(navLibraryBtn, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        navStudioBtn = makeNavItem(IconGlyphView.Glyph.STUDIO, "Studio", () -> switchTab(TAB_STUDIO));
+        navStudioIcon = (IconGlyphView) navStudioBtn.getChildAt(0);
+        navStudioLabel = (TextView) navStudioBtn.getChildAt(1);
+
+        navSettingsBtn = makeNavItem(IconGlyphView.Glyph.SETTINGS, "Settings", () -> switchTab(TAB_SETTINGS));
+        navSettingsIcon = (IconGlyphView) navSettingsBtn.getChildAt(0);
+        navSettingsLabel = (TextView) navSettingsBtn.getChildAt(1);
+
+        nav.addView(navLibraryBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        nav.addView(navStudioBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        nav.addView(navSettingsBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         return nav;
     }
 
@@ -319,7 +341,7 @@ public class MainActivity extends Activity {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
-        item.setPadding(dp(12), dp(6), dp(12), dp(6));
+        item.setPadding(dp(10), dp(6), dp(10), dp(6));
         item.setClickable(true);
         item.setFocusable(true);
         item.setOnClickListener(v -> onClick.run());
@@ -343,13 +365,18 @@ public class MainActivity extends Activity {
 
     private void switchTab(int tab) {
         activeTab = tab;
-        studioScroll.setVisibility(tab == TAB_STUDIO ? View.VISIBLE : View.GONE);
         libraryScroll.setVisibility(tab == TAB_LIBRARY ? View.VISIBLE : View.GONE);
+        studioScroll.setVisibility(tab == TAB_STUDIO ? View.VISIBLE : View.GONE);
+        settingsScroll.setVisibility(tab == TAB_SETTINGS ? View.VISIBLE : View.GONE);
 
-        styleNavItem(navStudioIcon, navStudioLabel, tab == TAB_STUDIO);
         styleNavItem(navLibraryIcon, navLibraryLabel, tab == TAB_LIBRARY);
+        styleNavItem(navStudioIcon, navStudioLabel, tab == TAB_STUDIO);
+        styleNavItem(navSettingsIcon, navSettingsLabel, tab == TAB_SETTINGS);
         if (tab == TAB_LIBRARY) {
             refreshLibrary();
+        } else if (tab == TAB_SETTINGS) {
+            refreshStorageStatsAsync();
+            checkHandwritingPack();
         }
     }
 
@@ -361,7 +388,7 @@ public class MainActivity extends Activity {
         label.setTextColor(active ? palette.textPrimary : palette.textSecondary);
     }
 
-    // ==================== STUDIO TAB ====================
+    // ==================== STUDIO TAB (FLOATING OVERLAY ONLY) ====================
 
     private ScrollView buildStudioPage() {
         ScrollView scroll = new ScrollView(this);
@@ -382,10 +409,10 @@ public class MainActivity extends Activity {
         );
         outer.addView(content, contentLp);
 
-        content.addView(buildHeader("FloatSketch", "5.1", true), matchWrap());
+        content.addView(buildHeader("Studio", "5.1.1", true), matchWrap());
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Editorial notes, PDF annotations & quiet screen sketching");
+        subtitle.setText("Floating overlay, Quick-Draw tile & bubble designer");
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         subtitle.setTextColor(palette.textSecondary);
         LinearLayout.LayoutParams subLp = matchWrap();
@@ -393,17 +420,12 @@ public class MainActivity extends Activity {
         subLp.bottomMargin = dp(18);
         content.addView(subtitle, subLp);
 
-        View quickDrawCard = buildQuickDrawCard();
         View previewCard = buildPreviewCard();
-        View permissionsCard = buildPermissionsCard();
         View ctaButton = buildPrimaryCta();
-        View appearanceCard = buildAppearanceCard();
-        View inputCard = buildInputAndPrivacyCard();
-        aiConfigCard = buildOptionalAiCard();
-        aiConfigCard.setVisibility(prefs.isOfflineMode() ? View.GONE : View.VISIBLE);
-        View toolbarCard = buildToolbarCustomizationCard();
-        View backupCard = buildBackupCard();
-        View boardCard = buildDefaultBoardCard();
+        View permissionsCard = buildPermissionsCard();
+        View quickDrawCard = buildQuickDrawCard();
+        View bubbleDesignCard = buildBubbleDesignCard();
+        View liveSessionCard = buildLiveCaptureCard();
         View footer = buildDevStudioFooter();
 
         if (wideScreen) {
@@ -413,42 +435,114 @@ public class MainActivity extends Activity {
 
             LinearLayout leftCol = new LinearLayout(this);
             leftCol.setOrientation(LinearLayout.VERTICAL);
-            leftCol.addView(quickDrawCard, cardLp(14));
             leftCol.addView(previewCard, cardLp(14));
             leftCol.addView(permissionsCard, cardLp(14));
             leftCol.addView(ctaButton, cardLp(14));
-            leftCol.addView(backupCard, matchWrap());
+            leftCol.addView(liveSessionCard, matchWrap());
+
+            LinearLayout rightCol = new LinearLayout(this);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.addView(quickDrawCard, cardLp(14));
+            rightCol.addView(bubbleDesignCard, matchWrap());
+
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.45f);
+            leftLp.setMarginEnd(dp(16));
+            columns.addView(leftCol, leftLp);
+            columns.addView(rightCol, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.55f));
+            content.addView(columns, matchWrap());
+        } else {
+            content.addView(previewCard, cardLp(14));
+            content.addView(ctaButton, cardLp(14));
+            content.addView(permissionsCard, cardLp(14));
+            content.addView(quickDrawCard, cardLp(14));
+            content.addView(bubbleDesignCard, cardLp(14));
+            content.addView(liveSessionCard, matchWrap());
+        }
+
+        content.addView(footer, matchWrap());
+        scroll.addView(outer);
+        return scroll;
+    }
+
+    // ==================== SETTINGS TAB ====================
+
+    private ScrollView buildSettingsPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+
+        FrameLayout outer = new FrameLayout(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(16), dp(20), dp(28));
+
+        FrameLayout.LayoutParams contentLp = new FrameLayout.LayoutParams(
+                wideScreen
+                        ? FrameLayout.LayoutParams.MATCH_PARENT
+                        : Math.min(dp(560), getResources().getDisplayMetrics().widthPixels),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
+        outer.addView(content, contentLp);
+
+        content.addView(buildHeader("Settings", null, true), matchWrap());
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Storage, offline privacy, workspace & theme preferences");
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        subtitle.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams subLp = matchWrap();
+        subLp.topMargin = dp(4);
+        subLp.bottomMargin = dp(18);
+        content.addView(subtitle, subLp);
+
+        View storageCard = buildStorageAndMemoryCard();
+        View privacyCard = buildPrivacyAndOfflineCard();
+        aiConfigCard = buildOptionalAiCard();
+        aiConfigCard.setVisibility(prefs.isOfflineMode() ? View.GONE : View.VISIBLE);
+        View appearanceCard = buildThemeAndWorkspaceCard();
+        View boardCard = buildDefaultBoardCard();
+        View toolbarCard = buildToolbarCustomizationCard();
+        View aboutCard = buildAboutCard();
+
+        if (wideScreen) {
+            LinearLayout columns = new LinearLayout(this);
+            columns.setOrientation(LinearLayout.HORIZONTAL);
+            columns.setBaselineAligned(false);
+
+            LinearLayout leftCol = new LinearLayout(this);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.addView(storageCard, cardLp(14));
+            leftCol.addView(privacyCard, cardLp(14));
+            leftCol.addView(aiConfigCard, matchWrap());
 
             LinearLayout rightCol = new LinearLayout(this);
             rightCol.setOrientation(LinearLayout.VERTICAL);
             rightCol.addView(appearanceCard, cardLp(14));
-            rightCol.addView(inputCard, cardLp(14));
-            rightCol.addView(aiConfigCard, cardLp(14));
+            rightCol.addView(boardCard, cardLp(14));
             rightCol.addView(toolbarCard, cardLp(14));
-            rightCol.addView(boardCard, matchWrap());
+            rightCol.addView(aboutCard, matchWrap());
 
             LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.44f);
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.48f);
             leftLp.setMarginEnd(dp(16));
             columns.addView(leftCol, leftLp);
-
             columns.addView(rightCol, new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.56f));
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.52f));
             content.addView(columns, matchWrap());
         } else {
-            content.addView(quickDrawCard, cardLp(14));
-            content.addView(previewCard, cardLp(14));
-            content.addView(appearanceCard, cardLp(14));
-            content.addView(inputCard, cardLp(14));
+            content.addView(storageCard, cardLp(14));
+            content.addView(privacyCard, cardLp(14));
             content.addView(aiConfigCard, cardLp(14));
-            content.addView(toolbarCard, cardLp(14));
+            content.addView(appearanceCard, cardLp(14));
             content.addView(boardCard, cardLp(14));
-            content.addView(backupCard, cardLp(14));
-            content.addView(permissionsCard, cardLp(18));
-            content.addView(ctaButton, matchWrap());
+            content.addView(toolbarCard, cardLp(14));
+            content.addView(aboutCard, matchWrap());
         }
 
-        content.addView(footer, matchWrap());
+        content.addView(buildDevStudioFooter(), matchWrap());
         scroll.addView(outer);
         return scroll;
     }
@@ -549,24 +643,9 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private View buildAppearanceCard() {
+    private View buildBubbleDesignCard() {
         LinearLayout card = makeCard();
-        card.addView(makeSectionHeader("Bubble & Theme"));
-
-        LinearLayout themeTrack = makeSegmentTrack(10);
-        for (BubblePrefs.AppTheme theme : BubblePrefs.AppTheme.values()) {
-            TextView pill = makeSegmentPill(theme.label);
-            pill.setOnClickListener(v -> {
-                if (prefs.getAppTheme() != theme) {
-                    prefs.setAppTheme(theme);
-                    BubblePrefs.notifyPrefsChanged(this);
-                    recreate();
-                }
-            });
-            themeButtons.put(theme, pill);
-            themeTrack.addView(pill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        }
-        card.addView(themeTrack, matchWrap());
+        card.addView(makeSectionHeader("Bubble Design Studio"));
 
         LinearLayout styleTrack = makeSegmentTrack(10);
         for (BubblePrefs.Style style : BubblePrefs.Style.values()) {
@@ -675,9 +754,16 @@ public class MainActivity extends Activity {
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER_HORIZONTAL);
 
+        FrameLayout badge = new FrameLayout(this);
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setShape(GradientDrawable.OVAL);
+        badgeBg.setColor(0xFF222120);
+        badge.setBackground(badgeBg);
+        badge.setElevation(dp(8));
         ImageView quill = new ImageView(this);
         quill.setImageResource(R.drawable.ic_launcher_foreground);
-        center.addView(quill, new LinearLayout.LayoutParams(dp(96), dp(96)));
+        badge.addView(quill, new FrameLayout.LayoutParams(dp(92), dp(92), Gravity.CENTER));
+        center.addView(badge, new LinearLayout.LayoutParams(dp(92), dp(92)));
 
         TextView appTitle = new TextView(this);
         appTitle.setText("FloatSketch");
@@ -742,10 +828,10 @@ public class MainActivity extends Activity {
 
     private View buildQuickDrawCard() {
         LinearLayout card = makeCard();
-        card.addView(makeSectionHeader("Quick Settings"));
+        card.addView(makeSectionHeader("Quick Settings Tile"));
         LinearLayout qdRow = makeSwitchRow(
-                "Quick-Draw (No Persistent Bubble)",
-                "QS Pencil tile opens pad directly & hides cleanly after Copy/Save/Close",
+                "Quick-Draw Mode (Zero Bubble)",
+                "QS Pencil tile opens pad directly & closes cleanly after Copy/Save/Hide",
                 prefs.isQuickDrawNoBubble(),
                 (buttonView, checked) -> {
                     prefs.setQuickDrawNoBubble(checked);
@@ -754,16 +840,23 @@ public class MainActivity extends Activity {
                 }
         );
         card.addView(qdRow);
+
+        TextView hint = new TextView(this);
+        hint.setText("Tip: Pull down Android Quick Settings, tap Edit, and drag the FloatSketch Pencil tile into your shade for instant drawing over any app.");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hint.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams hlp = matchWrap();
+        hlp.topMargin = dp(10);
+        card.addView(hint, hlp);
         return card;
     }
 
-    private View buildInputAndPrivacyCard() {
+    private View buildLiveCaptureCard() {
         LinearLayout card = makeCard();
-        card.addView(makeSectionHeader("Capture, Power & Offline"));
-
+        card.addView(makeSectionHeader("Live Screen Capture"));
         card.addView(makeSwitchRow(
-                "Live Capture: Ask Once Per Session",
-                "Keep one active projection session to stop repeated screenshot prompts",
+                "Ask Once Per Session",
+                "Keep one active projection session so Copy & Share skip repeated prompts",
                 prefs.isLiveSessionMode(),
                 (buttonView, checked) -> {
                     prefs.setLiveSessionMode(checked);
@@ -771,10 +864,36 @@ public class MainActivity extends Activity {
                     onPrefsChanged();
                 }
         ));
+        return card;
+    }
+
+    private View buildStorageAndMemoryCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Storage & Memory"));
+
+        storageNotebooksVal = addStatRow(card, "Notebooks", "Calculating…", 10);
+        storagePdfsVal = addStatRow(card, "Saved PDFs", "Calculating…", 6);
+        storageStickersVal = addStatRow(card, "Stickers & GIFs", "Calculating…", 6);
+        storageCacheVal = addStatRow(card, "Temp Cache", "Calculating…", 6);
+        storageTotalVal = addStatRow(card, "Total App Storage", "Calculating…", 8);
+        ramUsageVal = addStatRow(card, "Active App RAM", formatRamUsage(), 6);
+
+        TextView clearCacheBtn = new TextView(this);
+        clearCacheBtn.setText("Clear Temp Cache");
+        clearCacheBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        clearCacheBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        clearCacheBtn.setGravity(Gravity.CENTER);
+        clearCacheBtn.setTextColor(palette.textPrimary);
+        clearCacheBtn.setBackground(makeRipple(palette.elevated, dp(999), palette.border, dp(1)));
+        clearCacheBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        clearCacheBtn.setOnClickListener(v -> clearTempCacheAndRefresh());
+        LinearLayout.LayoutParams cclp = matchWrap();
+        cclp.topMargin = dp(12);
+        card.addView(clearCacheBtn, cclp);
 
         card.addView(makeSwitchRow(
                 "Low-Power Reading Mode",
-                "Pauses animated GIF stickers and lowers idle repaints",
+                "Pauses animated GIF stickers and reduces idle canvas repaints",
                 prefs.isLowPowerReading(),
                 (buttonView, checked) -> {
                     prefs.setLowPowerReading(checked);
@@ -782,17 +901,150 @@ public class MainActivity extends Activity {
                 }
         ));
 
-        LinearLayout palmRow = makeSwitchRow(
-                "Palm Guard",
-                "Prioritizes active stylus & OS palm rollback",
-                prefs.isPalmGuardEnabled(),
-                (buttonView, checked) -> {
-                    prefs.setPalmGuardEnabled(checked);
-                    onPrefsChanged();
-                }
-        );
-        palmGuardSwitch = (Switch) palmRow.getChildAt(1);
-        card.addView(palmRow);
+        // Full Local Backup / Restore (.zip)
+        TextView bkLabel = makeRowTitle("Portable Local Backup (.zip)");
+        LinearLayout.LayoutParams bklp = matchWrap();
+        bklp.topMargin = dp(14);
+        bklp.bottomMargin = dp(8);
+        card.addView(bkLabel, bklp);
+
+        LinearLayout bkRow = new LinearLayout(this);
+        bkRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView exportBtn = new TextView(this);
+        exportBtn.setText("Export Backup");
+        exportBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        exportBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        exportBtn.setGravity(Gravity.CENTER);
+        exportBtn.setTextColor(palette.activePillText);
+        exportBtn.setBackground(makeRipple(palette.activePillBg, dp(999), 0, 0));
+        exportBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        exportBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            intent.putExtra(Intent.EXTRA_TITLE, "FloatSketch_Backup_"
+                    + new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date()) + ".zip");
+            try {
+                startActivityForResult(intent, REQ_BACKUP_EXPORT);
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "No document picker available", Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        elp.setMarginEnd(dp(8));
+        bkRow.addView(exportBtn, elp);
+
+        TextView restoreBtn = new TextView(this);
+        restoreBtn.setText("Restore (.zip)");
+        restoreBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        restoreBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        restoreBtn.setGravity(Gravity.CENTER);
+        restoreBtn.setTextColor(palette.textPrimary);
+        restoreBtn.setBackground(makeRipple(palette.elevated, dp(999), palette.border, dp(1)));
+        restoreBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        restoreBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            try {
+                startActivityForResult(intent, REQ_BACKUP_RESTORE);
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "No document picker available", Toast.LENGTH_SHORT).show();
+            }
+        });
+        bkRow.addView(restoreBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(bkRow, matchWrap());
+        return card;
+    }
+
+    private TextView addStatRow(LinearLayout parent, String label, String initialVal, int topMarginDp) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = dp(topMarginDp);
+        TextView lbl = new TextView(this);
+        lbl.setText(label);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        lbl.setTextColor(palette.textSecondary);
+        row.addView(lbl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView val = makeMonoValuePill();
+        val.setText(initialVal);
+        row.addView(val);
+        parent.addView(row, lp);
+        return val;
+    }
+
+    private void refreshStorageStatsAsync() {
+        importExecutor.execute(() -> {
+            File filesDir = getFilesDir();
+            long nbBytes = folderSize(new File(filesDir, "notebooks"));
+            long pdfBytes = folderSize(new File(filesDir, "pdfs"));
+            long skBytes = folderSize(new File(filesDir, "stickers"));
+            long cacheBytes = folderSize(getCacheDir());
+            long totalBytes = nbBytes + pdfBytes + skBytes + cacheBytes;
+            String ram = formatRamUsage();
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (storageNotebooksVal != null) storageNotebooksVal.setText(formatBytes(nbBytes));
+                if (storagePdfsVal != null) storagePdfsVal.setText(formatBytes(pdfBytes));
+                if (storageStickersVal != null) storageStickersVal.setText(formatBytes(skBytes));
+                if (storageCacheVal != null) storageCacheVal.setText(formatBytes(cacheBytes));
+                if (storageTotalVal != null) storageTotalVal.setText(formatBytes(totalBytes));
+                if (ramUsageVal != null) ramUsageVal.setText(ram);
+            });
+        });
+    }
+
+    private void clearTempCacheAndRefresh() {
+        importExecutor.execute(() -> {
+            ScreenCaptureService.purgeAllCachedSketches(getApplicationContext());
+            deleteChildren(getCacheDir());
+            uiHandler.post(() -> {
+                Toast.makeText(this, "Temp cache cleared", Toast.LENGTH_SHORT).show();
+                refreshStorageStatsAsync();
+            });
+        });
+    }
+
+    private static long folderSize(File dir) {
+        if (dir == null || !dir.exists()) return 0L;
+        if (dir.isFile()) return dir.length();
+        File[] list = dir.listFiles();
+        if (list == null) return 0L;
+        long sum = 0L;
+        for (File f : list) sum += folderSize(f);
+        return sum;
+    }
+
+    private static void deleteChildren(File dir) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            if (f.isDirectory()) deleteChildren(f);
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024L) return bytes + " B";
+        if (bytes < 1024L * 1024L) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    private static String formatRamUsage() {
+        Runtime rt = Runtime.getRuntime();
+        long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+        long maxMb = rt.maxMemory() / (1024L * 1024L);
+        return usedMb + " / " + maxMb + " MB";
+    }
+
+    private View buildPrivacyAndOfflineCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Privacy & Offline Mode"));
 
         LinearLayout offlineRow = makeSwitchRow(
                 "Strict Offline Mode",
@@ -815,11 +1067,15 @@ public class MainActivity extends Activity {
         plLbl.bottomMargin = dp(6);
         card.addView(packLabel, plLbl);
 
+        LinearLayout packRow = new LinearLayout(this);
+        packRow.setOrientation(LinearLayout.HORIZONTAL);
+        packRow.setGravity(Gravity.CENTER_VERTICAL);
+
         packStatusPill = new TextView(this);
         packStatusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         packStatusPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         packStatusPill.setGravity(Gravity.CENTER);
-        packStatusPill.setPadding(dp(14), dp(10), dp(14), dp(10));
+        packStatusPill.setPadding(dp(12), dp(10), dp(12), dp(10));
         packStatusPill.setClickable(true);
         packStatusPill.setFocusable(true);
         packStatusPill.setOnClickListener(v -> {
@@ -830,8 +1086,80 @@ public class MainActivity extends Activity {
                 });
             }
         });
-        card.addView(packStatusPill, matchWrap());
+        packRow.addView(packStatusPill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        deletePackBtn = new TextView(this);
+        deletePackBtn.setText("Delete");
+        deletePackBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        deletePackBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        deletePackBtn.setTextColor(palette.dangerText);
+        deletePackBtn.setBackground(makeRipple(palette.dangerBg, dp(999), 0, 0));
+        deletePackBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        deletePackBtn.setOnClickListener(v -> HandwritingEngine.deletePack(this, (state, msg) -> {
+            refreshPackStatusUi();
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        }));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dlp.setMarginStart(dp(8));
+        packRow.addView(deletePackBtn, dlp);
+        card.addView(packRow, matchWrap());
+
+        TextView summary = new TextView(this);
+        summary.setText("Privacy Summary: Zero analytics, zero ads, zero telemetry, zero cloud sync. Notebooks, PDFs, annotations & stickers remain strictly local on this device.");
+        summary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        summary.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams slp = matchWrap();
+        slp.topMargin = dp(12);
+        card.addView(summary, slp);
+
         refreshPackStatusUi();
+        return card;
+    }
+
+    private View buildThemeAndWorkspaceCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Appearance & Workspace"));
+
+        LinearLayout themeTrack = makeSegmentTrack(10);
+        for (BubblePrefs.AppTheme theme : BubblePrefs.AppTheme.values()) {
+            TextView pill = makeSegmentPill(theme.label);
+            pill.setOnClickListener(v -> {
+                if (prefs.getAppTheme() != theme) {
+                    prefs.setAppTheme(theme);
+                    BubblePrefs.notifyPrefsChanged(this);
+                    recreate();
+                }
+            });
+            themeButtons.put(theme, pill);
+            themeTrack.addView(pill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        card.addView(themeTrack, matchWrap());
+
+        LinearLayout palmRow = makeSwitchRow(
+                "Palm Guard (Stylus Priority)",
+                "Filters finger touches while an active stylus is in use",
+                prefs.isPalmGuardEnabled(),
+                (buttonView, checked) -> {
+                    prefs.setPalmGuardEnabled(checked);
+                    onPrefsChanged();
+                }
+        );
+        palmGuardSwitch = (Switch) palmRow.getChildAt(1);
+        card.addView(palmRow);
+        return card;
+    }
+
+    private View buildAboutCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("About FloatSketch"));
+        TextView info = new TextView(this);
+        info.setText("Version 5.1.1 (build 12) · by DEV STUDIO\nLocal-first editorial Notes, PDF Annotator & Floating Sketch Studio.");
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        info.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams ilp = matchWrap();
+        ilp.topMargin = dp(6);
+        card.addView(info, ilp);
         return card;
     }
 
@@ -948,68 +1276,6 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private View buildBackupCard() {
-        LinearLayout card = makeCard();
-        card.addView(makeSectionHeader("Local Backup & Portability"));
-        TextView hint = new TextView(this);
-        hint.setText("Exports all notebooks (JSON + open .md Markdown), PDFs, annotations & stickers into one .zip archive.");
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        hint.setTextColor(palette.textSecondary);
-        LinearLayout.LayoutParams hlp = matchWrap();
-        hlp.topMargin = dp(4);
-        hlp.bottomMargin = dp(12);
-        card.addView(hint, hlp);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-
-        TextView exportBtn = new TextView(this);
-        exportBtn.setText("Export Backup (.zip)");
-        exportBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        exportBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        exportBtn.setGravity(Gravity.CENTER);
-        exportBtn.setTextColor(palette.activePillText);
-        exportBtn.setBackground(makeRipple(palette.activePillBg, dp(999), 0, 0));
-        exportBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
-        exportBtn.setOnClickListener(v -> {
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("application/zip");
-            intent.putExtra(Intent.EXTRA_TITLE, "FloatSketch_Backup_"
-                    + new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date()) + ".zip");
-            try {
-                startActivityForResult(intent, REQ_BACKUP_EXPORT);
-            } catch (RuntimeException e) {
-                Toast.makeText(this, "No document picker available", Toast.LENGTH_SHORT).show();
-            }
-        });
-        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        elp.setMarginEnd(dp(8));
-        row.addView(exportBtn, elp);
-
-        TextView restoreBtn = new TextView(this);
-        restoreBtn.setText("Restore (.zip)");
-        restoreBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        restoreBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        restoreBtn.setGravity(Gravity.CENTER);
-        restoreBtn.setTextColor(palette.textPrimary);
-        restoreBtn.setBackground(makeRipple(palette.elevated, dp(999), palette.border, dp(1)));
-        restoreBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
-        restoreBtn.setOnClickListener(v -> {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("application/zip");
-            try {
-                startActivityForResult(intent, REQ_BACKUP_RESTORE);
-            } catch (RuntimeException e) {
-                Toast.makeText(this, "No document picker available", Toast.LENGTH_SHORT).show();
-            }
-        });
-        row.addView(restoreBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(row, matchWrap());
-        return card;
-    }
-
     private void checkHandwritingPack() {
         HandwritingEngine.checkPackStatus(this, (state, msg) -> refreshPackStatusUi());
     }
@@ -1027,6 +1293,9 @@ public class MainActivity extends Activity {
         } else {
             packStatusPill.setTextColor(palette.activePillText);
             packStatusPill.setBackground(makeRipple(palette.activePillBg, dp(999), 0, 0));
+        }
+        if (deletePackBtn != null) {
+            deletePackBtn.setVisibility(state == HandwritingEngine.PackState.READY ? View.VISIBLE : View.GONE);
         }
     }
 

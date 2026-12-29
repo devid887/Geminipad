@@ -419,6 +419,55 @@ public final class BubblePrefs {
         prefs.edit().putString(KEY_ERASER_MODE, modeName != null ? modeName : "AREA").apply();
     }
 
+    public static final int DEFAULT_WRIST_REST_DP = 160;
+    public static final int MIN_WRIST_REST_DP = 80;
+    private static final String KEY_WRIST_REST_HEIGHT_DP = "wristRestHeightDp";
+    private static final String KEY_DEFAULT_FONT_STYLE = "defaultFontStyle";
+    private static final String KEY_DEFAULT_FONT_SIZE_SP = "defaultFontSizeSp";
+    private static final String KEY_DEFAULT_FONT_BOLD = "defaultFontBold";
+    private static final String KEY_DEFAULT_FONT_ITALIC = "defaultFontItalic";
+
+    public int getWristRestHeightDp() {
+        return Math.max(MIN_WRIST_REST_DP, prefs.getInt(KEY_WRIST_REST_HEIGHT_DP, DEFAULT_WRIST_REST_DP));
+    }
+
+    public void setWristRestHeightDp(int dpVal) {
+        prefs.edit().putInt(KEY_WRIST_REST_HEIGHT_DP, Math.max(MIN_WRIST_REST_DP, dpVal)).apply();
+    }
+
+    public String getDefaultFontStyleId() {
+        return prefs.getString(KEY_DEFAULT_FONT_STYLE, FontRegistry.FontStyle.EDITORIAL_SERIF.id);
+    }
+
+    public void setDefaultFontStyleId(String id) {
+        prefs.edit().putString(KEY_DEFAULT_FONT_STYLE,
+                FontRegistry.FontStyle.fromId(id).id).apply();
+    }
+
+    public float getDefaultFontSizeSp() {
+        return FontRegistry.clampSizeSp(prefs.getFloat(KEY_DEFAULT_FONT_SIZE_SP, FontRegistry.DEFAULT_FONT_SP));
+    }
+
+    public void setDefaultFontSizeSp(float sp) {
+        prefs.edit().putFloat(KEY_DEFAULT_FONT_SIZE_SP, FontRegistry.clampSizeSp(sp)).apply();
+    }
+
+    public boolean isDefaultFontBold() {
+        return prefs.getBoolean(KEY_DEFAULT_FONT_BOLD, false);
+    }
+
+    public void setDefaultFontBold(boolean bold) {
+        prefs.edit().putBoolean(KEY_DEFAULT_FONT_BOLD, bold).apply();
+    }
+
+    public boolean isDefaultFontItalic() {
+        return prefs.getBoolean(KEY_DEFAULT_FONT_ITALIC, false);
+    }
+
+    public void setDefaultFontItalic(boolean italic) {
+        prefs.edit().putBoolean(KEY_DEFAULT_FONT_ITALIC, italic).apply();
+    }
+
     public String getHighlighterEngineName() {
         return prefs.getString(KEY_HIGHLIGHTER_ENGINE, "CHISEL");
     }

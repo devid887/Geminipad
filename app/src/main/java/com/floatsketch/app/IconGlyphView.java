@@ -53,7 +53,8 @@ public class IconGlyphView extends View {
         LIBRARY,
         STUDIO,
         LASSO,
-        STICKER
+        STICKER,
+        SETTINGS
     }
 
     public static final int ACCENT_CHAMPAGNE = ThemePalette.CHAMPAGNE;
@@ -268,6 +269,7 @@ public class IconGlyphView extends View {
             case STUDIO: drawStudio(canvas, cx, cy, u); break;
             case LASSO: drawLasso(canvas, cx, cy, u); break;
             case STICKER: drawSticker(canvas, cx, cy, u); break;
+            case SETTINGS: drawSettings(canvas, cx, cy, u); break;
         }
     }
 
@@ -610,6 +612,23 @@ public class IconGlyphView extends View {
         path.reset();
         path.addArc(cx - u * 0.38f, cy - u * 0.16f, cx + u * 0.38f, cy + u * 0.44f, 18f, 144f);
         canvas.drawPath(path, strokePaint);
+    }
+
+    private void drawSettings(Canvas canvas, float cx, float cy, float u) {
+        // Minimalist gear icon (outer ticks + center ring)
+        float innerR = u * 0.30f;
+        float midR = u * 0.56f;
+        float outerR = u * 0.80f;
+        canvas.drawCircle(cx, cy, innerR, strokePaint);
+        canvas.drawCircle(cx, cy, midR, strokePaint);
+        for (int i = 0; i < 8; i++) {
+            double ang = i * (Math.PI / 4.0);
+            float sx = cx + (float) Math.cos(ang) * midR;
+            float sy = cy + (float) Math.sin(ang) * midR;
+            float ex = cx + (float) Math.cos(ang) * outerR;
+            float ey = cy + (float) Math.sin(ang) * outerR;
+            canvas.drawLine(sx, sy, ex, ey, strokePaint);
+        }
     }
 
     private float dp(float value) {

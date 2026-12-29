@@ -1,79 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Sleek minimalist S-curved parchment scroll ribbon at bottom (inside 66dp safe zone) -->
-    <path android:pathData="M28,74C34,67 45,67 54,71C63,75 73,74 80,67C74,77 62,80 51,76C42,72 34,74 28,79Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="80"
-                android:endY="67"
-                android:startX="28"
-                android:startY="79"
-                android:type="linear">
-                <item
-                    android:color="#FFB89674"
-                    android:offset="0" />
-                <item
-                    android:color="#FFE4C7AB"
-                    android:offset="0.5" />
-                <item
-                    android:color="#FFFBECDC"
-                    android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Minimalist tilted classic pencil (45 deg bottom-left) inside 66dp adaptive safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="45">
 
-    <!-- Geometric architectural diagonal feather-quill vane -->
-    <path android:pathData="M41,62C41,49 48,37 60,29C65,26 71,24 76,24C75,32 72,41 66,48C60,55 51,60 41,62Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="76"
-                android:endY="24"
-                android:startX="41"
-                android:startY="62"
-                android:type="linear">
-                <item
-                    android:color="#FFE4C7AB"
-                    android:offset="0" />
-                <item
-                    android:color="#FFF3DEC8"
-                    android:offset="0.52" />
-                <item
-                    android:color="#FFFBECDC"
-                    android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- Rounded eraser cap -->
+        <path
+            android:fillColor="#FFB5B2AC"
+            android:pathData="M47,30C47,26.1 50.1,23 54,23C57.9,23 61,26.1 61,30L61,34L47,34Z" />
 
-    <!-- Clean negative-space central quill spine split -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M39,65L71,29"
-        android:strokeLineCap="round"
-        android:strokeColor="#FF342617"
-        android:strokeWidth="2.4" />
+        <!-- Three crisp horizontal ferrule rings (separated by dark #222120 negative space) -->
+        <path
+            android:fillColor="#FFB5B2AC"
+            android:pathData="M46.5,35.8L61.5,35.8L61.5,37.8L46.5,37.8Z" />
+        <path
+            android:fillColor="#FFB5B2AC"
+            android:pathData="M46.5,39.4L61.5,39.4L61.5,41.4L46.5,41.4Z" />
+        <path
+            android:fillColor="#FFB5B2AC"
+            android:pathData="M46.5,43.0L61.5,43.0L61.5,45.0L46.5,45.0Z" />
 
-    <!-- Architectural negative-space feather vein cuts -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M56,37L67,36"
-        android:strokeLineCap="round"
-        android:strokeColor="#FF342617"
-        android:strokeWidth="2.0" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M49,47L61,46"
-        android:strokeLineCap="round"
-        android:strokeColor="#FF342617"
-        android:strokeWidth="2.0" />
+        <!-- Clean rounded barrel with scalloped wood collar -->
+        <path
+            android:fillColor="#FFB5B2AC"
+            android:pathData="M47,47L61,47L61,67.5C59.4,65.7 57.2,65.7 56.3,67.5C55.1,65.6 52.9,65.6 51.7,67.5C50.8,65.7 48.6,65.7 47,67.5Z" />
 
-    <!-- Sharp hovering quill nib point -->
-    <path
-        android:fillColor="#FFFBECDC"
-        android:pathData="M37.5,66.5L40.6,58.6L45.4,63.4Z" />
+        <!-- Cone wood collar outline gap via crisp inner pencil shaft lines -->
+        <path
+            android:fillColor="#FF222120"
+            android:pathData="M51.1,49.5L52.6,49.5L52.6,64.2L51.1,64.2Z" />
+        <path
+            android:fillColor="#FF222120"
+            android:pathData="M55.4,49.5L56.9,49.5L56.9,64.2L55.4,64.2Z" />
+
+        <!-- Crisp triangular tip collar & lead point -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M47.4,68.2L54,82.6L60.6,68.2"
+            android:strokeColor="#FFB5B2AC"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="2.2" />
+        <path
+            android:fillColor="#FFB5B2AC"
+            android:pathData="M51.1,76.8L54,83.8L56.9,76.8Z" />
+    </group>
 </vector>
