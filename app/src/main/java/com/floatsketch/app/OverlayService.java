@@ -56,9 +56,12 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.google.mlkit.vision.digitalink.recognition.Ink;
+
 import org.json.JSONObject;
 
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -124,10 +127,12 @@ public class OverlayService extends Service {
     private float pendingTextWorldX;
     private float pendingTextWorldY;
 
-    // Handwriting-to-Text result bar
+    // Handwriting-to-Text result bar & active Ink-to-Text controls
     private LinearLayout ocrBar;
     private TextView ocrStatusText;
     private LinearLayout ocrActionsRow;
+    private TextView convertNowPill;
+    private TextView packStatusPill;
     private String lastOcrText = "";
 
     // Adaptive dock & popovers
@@ -135,6 +140,7 @@ public class OverlayService extends Service {
     private LinearLayout dockPill;
     private LinearLayout penPopover;
     private LinearLayout hlPopover;
+    private LinearLayout inkToTextPopover;
     private LinearLayout shapesPopover;
     private LinearLayout boardsPopover;
     private LinearLayout stylePopover;
@@ -825,6 +831,7 @@ public class OverlayService extends Service {
         closePopovers();
         dismissTextPrompt();
         dismissOcrBar();
+        if (sketchView != null) sketchView.clearInkBuffer();
         uiTempHidden = false;
         if (overlayAdded) {
             removeViewSafely(overlayRoot, true);
@@ -875,6 +882,19 @@ public class OverlayService extends Service {
         sketchView.setOnHistoryChangeListener(this::updateHistoryButtons);
         sketchView.setOnTransformChangeListener(this::onTransformChanged);
         sketchView.setOnTextPlaceRequestListener(this::showTextPromptAt);
+        sketchView.setOnInkBufferListener(new SketchView.OnInkBufferListener() {
+            @Override
+            public void onInkBufferUpdated(boolean hasBuffer) {
+                if (convertNowPill != null) {
+                    convertNowPill.setVisibility(hasBuffer ? View.VISIBLE : View.GONE);
+                }
+            }
+
+            @Override
+            public void onInkBufferFlush(Ink ink, float width, float height) {
+                convertBufferedInk(ink, width, height);
+            }
+        });
         overlayRoot.addView(sketchView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -901,6 +921,26 @@ public class OverlayService extends Service {
         zoomPill.setVisibility(View.GONE);
         zoomPill.setOnClickListener(v -> sketchView.fitContentOrReset());
         overlayRoot.addView(zoomPill);
+
+        // Floating ✓ Convert pill while writing in A✎ mode
+        convertNowPill = new TextView(this);
+        convertNowPill.setText("✓ Convert");
+        convertNowPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        convertNowPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        convertNowPill.setTextColor(palette.activePillText);
+        convertNowPill.setBackground(makeRoundedBg(palette.activePillBg, dp(999), palette.border, dp(1)));
+        convertNowPill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        convertNowPill.setElevation(dp(12));
+        convertNowPill.setVisibility(View.GONE);
+        convertNowPill.setOnClickListener(v -> sketchView.flushInkBufferNow());
+        FrameLayout.LayoutParams cnp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END
+        );
+        cnp.rightMargin = dp(16);
+        cnp.bottomMargin = dp(24);
+        overlayRoot.addView(convertNowPill, cnp);
 
         // Quick Text Label floating prompt bar
         textPromptBar = buildTextPromptBar();
@@ -934,12 +974,14 @@ public class OverlayService extends Service {
         dockPill = buildEspressoDock();
         penPopover = buildPenPopover();
         hlPopover = buildHighlighterPopover();
+        inkToTextPopover = buildInkToTextPopover();
         shapesPopover = buildShapesPopover();
         boardsPopover = buildBoardsPopover();
         stylePopover = buildStylePopover();
 
         penPopover.setVisibility(View.GONE);
         hlPopover.setVisibility(View.GONE);
+        inkToTextPopover.setVisibility(View.GONE);
         shapesPopover.setVisibility(View.GONE);
         boardsPopover.setVisibility(View.GONE);
         stylePopover.setVisibility(View.GONE);
@@ -1198,26 +1240,86 @@ public class OverlayService extends Service {
         return tv;
     }
 
-    private void runHandwritingRecognition() {
-        if (sketchView == null || !sketchView.hasPenStrokes()) {
-            Toast.makeText(this, "Write something with a pen first", Toast.LENGTH_SHORT).show();
-            return;
-        }
+    private void activateInkToTextMode() {
         closePopovers();
         dismissTextPrompt();
-        lastOcrText = "";
-        ocrStatusText.setText("Recognizing handwriting…");
+        selectTool(SketchView.Tool.INK_TO_TEXT);
+        HandwritingEngine.checkPackStatus(this, (state, msg) -> {
+            refreshPackStatusUi();
+            if (state == HandwritingEngine.PackState.NOT_DOWNLOADED) {
+                togglePopover(inkToTextPopover);
+            }
+        });
+    }
+
+    private LinearLayout buildInkToTextPopover() {
+        LinearLayout pop = new LinearLayout(this);
+        pop.setOrientation(LinearLayout.VERTICAL);
+        pop.setBackground(makeRoundedBg(palette.card, dp(20), palette.border, dp(1)));
+        pop.setElevation(dp(16));
+        pop.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Ink-to-Text (A✎) Mode");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTextColor(palette.textPrimary);
+        pop.addView(title);
+
+        packStatusPill = makeChipButton(HandwritingEngine.getStatusLabel(HandwritingEngine.getCachedState()));
+        packStatusPill.setGravity(Gravity.CENTER);
+        packStatusPill.setOnClickListener(v -> {
+            if (HandwritingEngine.getCachedState() != HandwritingEngine.PackState.READY) {
+                HandwritingEngine.downloadPack(this, prefs.isOfflineMode(), (state, msg) -> {
+                    refreshPackStatusUi();
+                    Toast.makeText(OverlayService.this, msg, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(248), LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(8);
+        plp.bottomMargin = dp(8);
+        pop.addView(packStatusPill, plp);
+
+        TextView wholePageBtn = makeOcrActionButton("Convert Whole Page to Text", true);
+        wholePageBtn.setGravity(Gravity.CENTER);
+        wholePageBtn.setOnClickListener(v -> {
+            closePopovers();
+            runHandwritingRecognition();
+        });
+        pop.addView(wholePageBtn, new LinearLayout.LayoutParams(dp(248), LinearLayout.LayoutParams.WRAP_CONTENT));
+        refreshPackStatusUi();
+        return pop;
+    }
+
+    private void refreshPackStatusUi() {
+        if (packStatusPill == null) return;
+        HandwritingEngine.PackState st = HandwritingEngine.getCachedState();
+        packStatusPill.setText(HandwritingEngine.getStatusLabel(st));
+        if (st == HandwritingEngine.PackState.READY) {
+            packStatusPill.setTextColor(palette.readyColor);
+            packStatusPill.setBackground(makeRoundedBg(palette.readyBg, dp(999), palette.readyColor, dp(1)));
+        } else if (st == HandwritingEngine.PackState.DOWNLOADING) {
+            packStatusPill.setTextColor(palette.warnColor);
+            packStatusPill.setBackground(makeRoundedBg(palette.warnBg, dp(999), palette.warnColor, dp(1)));
+        } else {
+            packStatusPill.setTextColor(palette.activePillText);
+            packStatusPill.setBackground(makeRoundedBg(palette.activePillBg, dp(999), 0, 0));
+        }
+    }
+
+    private void convertBufferedInk(Ink ink, float width, float height) {
+        dismissTextPrompt();
+        ocrStatusText.setText("Converting…");
         ocrActionsRow.setVisibility(View.GONE);
         ocrBar.setVisibility(View.VISIBLE);
-
-        HandwritingEngine.recognize(
-                this,
-                sketchView.buildMlKitInk(),
-                prefs.isOfflineMode(),
+        HandwritingEngine.recognizeWithContext(
+                this, ink, width, height, lastOcrText, prefs.isOfflineMode(),
                 new HandwritingEngine.Callback() {
                     @Override
                     public void onDownloading(String statusMessage) {
                         handler.post(() -> {
+                            refreshPackStatusUi();
                             if (ocrBar != null && ocrStatusText != null) {
                                 ocrStatusText.setText(statusMessage);
                                 ocrActionsRow.setVisibility(View.GONE);
@@ -1229,6 +1331,8 @@ public class OverlayService extends Service {
                     @Override
                     public void onResult(String recognizedText) {
                         handler.post(() -> {
+                            refreshPackStatusUi();
+                            if (sketchView != null) sketchView.clearInkBuffer();
                             lastOcrText = recognizedText;
                             if (ocrBar != null && ocrStatusText != null) {
                                 ocrStatusText.setText(recognizedText);
@@ -1241,6 +1345,64 @@ public class OverlayService extends Service {
                     @Override
                     public void onError(String message) {
                         handler.post(() -> {
+                            refreshPackStatusUi();
+                            dismissOcrBar();
+                            Toast.makeText(OverlayService.this, message, Toast.LENGTH_LONG).show();
+                        });
+                    }
+                });
+    }
+
+    private void runHandwritingRecognition() {
+        List<HandwritingEngine.LineChunk> chunks = sketchView != null
+                ? sketchView.buildLineGroupedInkChunks()
+                : null;
+        if (chunks == null || chunks.isEmpty()) {
+            Toast.makeText(this, "Write something with a pen first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        closePopovers();
+        dismissTextPrompt();
+        lastOcrText = "";
+        ocrStatusText.setText("Recognizing handwriting…");
+        ocrActionsRow.setVisibility(View.GONE);
+        ocrBar.setVisibility(View.VISIBLE);
+
+        HandwritingEngine.recognizeLines(
+                this,
+                chunks,
+                null,
+                prefs.isOfflineMode(),
+                new HandwritingEngine.Callback() {
+                    @Override
+                    public void onDownloading(String statusMessage) {
+                        handler.post(() -> {
+                            refreshPackStatusUi();
+                            if (ocrBar != null && ocrStatusText != null) {
+                                ocrStatusText.setText(statusMessage);
+                                ocrActionsRow.setVisibility(View.GONE);
+                                ocrBar.setVisibility(View.VISIBLE);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onResult(String recognizedText) {
+                        handler.post(() -> {
+                            refreshPackStatusUi();
+                            lastOcrText = recognizedText;
+                            if (ocrBar != null && ocrStatusText != null) {
+                                ocrStatusText.setText(recognizedText);
+                                ocrActionsRow.setVisibility(View.VISIBLE);
+                                ocrBar.setVisibility(View.VISIBLE);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        handler.post(() -> {
+                            refreshPackStatusUi();
                             dismissOcrBar();
                             Toast.makeText(OverlayService.this, message, Toast.LENGTH_LONG).show();
                         });
@@ -1391,8 +1553,18 @@ public class OverlayService extends Service {
         shapesBtn.setOnClickListener(v -> togglePopover(shapesPopover));
         row.addView(shapesBtn, dockItemParams(2));
 
-        writeTextBtn = makeGlyph(IconGlyphView.Glyph.WRITE_TEXT, "Convert handwriting to text", 34);
-        writeTextBtn.setOnClickListener(v -> runHandwritingRecognition());
+        writeTextBtn = makeGlyph(IconGlyphView.Glyph.WRITE_TEXT, "Active Ink-to-Text mode (A✎)", 34);
+        writeTextBtn.setOnClickListener(v -> {
+            if (sketchView.getTool() == SketchView.Tool.INK_TO_TEXT) {
+                togglePopover(inkToTextPopover);
+            } else {
+                activateInkToTextMode();
+            }
+        });
+        writeTextBtn.setOnLongClickListener(v -> {
+            togglePopover(inkToTextPopover);
+            return true;
+        });
         row.addView(writeTextBtn, dockItemParams(2));
 
         textBtn = makeGlyph(IconGlyphView.Glyph.TEXT, "Quick text label", 34);
@@ -1663,9 +1835,9 @@ public class OverlayService extends Service {
         for (BubblePrefs.BoardPattern pattern : BubblePrefs.BoardPattern.values()) {
             TextView tv = new TextView(this);
             tv.setText(pattern.label);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             tv.setGravity(Gravity.CENTER);
-            tv.setPadding(dp(8), dp(6), dp(8), dp(6));
+            tv.setPadding(dp(4), dp(6), dp(4), dp(6));
             tv.setSingleLine(true);
             tv.setOnClickListener(v -> {
                 sketchView.setBoardPattern(pattern);
@@ -1856,6 +2028,7 @@ public class OverlayService extends Service {
                 || selected == SketchView.Tool.BOX);
 
         if (penBtn != null) penBtn.setActive(selected == SketchView.Tool.PEN);
+        if (writeTextBtn != null) writeTextBtn.setActive(selected == SketchView.Tool.INK_TO_TEXT);
         if (highlighterBtn != null) highlighterBtn.setActive(selected == SketchView.Tool.HIGHLIGHTER);
         if (textBtn != null) textBtn.setActive(selected == SketchView.Tool.TEXT);
         if (handBtn != null) handBtn.setActive(selected == SketchView.Tool.HAND);
@@ -2014,6 +2187,9 @@ public class OverlayService extends Service {
             if (target == stylePopover && colorStudio != null) {
                 colorStudio.setColor(sketchView.getCurrentInkColor());
             }
+            if (target == inkToTextPopover) {
+                refreshPackStatusUi();
+            }
             refreshEngineMenusUi();
             refreshBoardsPopoverUi();
             refreshStylePopoverUi();
@@ -2037,6 +2213,7 @@ public class OverlayService extends Service {
         }
         if (penPopover != null) penPopover.setVisibility(View.GONE);
         if (hlPopover != null) hlPopover.setVisibility(View.GONE);
+        if (inkToTextPopover != null) inkToTextPopover.setVisibility(View.GONE);
         if (shapesPopover != null) shapesPopover.setVisibility(View.GONE);
         if (boardsPopover != null) boardsPopover.setVisibility(View.GONE);
         if (stylePopover != null) stylePopover.setVisibility(View.GONE);
@@ -2045,6 +2222,7 @@ public class OverlayService extends Service {
     private boolean isAnyPopoverOpen() {
         return (penPopover != null && penPopover.getVisibility() == View.VISIBLE)
                 || (hlPopover != null && hlPopover.getVisibility() == View.VISIBLE)
+                || (inkToTextPopover != null && inkToTextPopover.getVisibility() == View.VISIBLE)
                 || (shapesPopover != null && shapesPopover.getVisibility() == View.VISIBLE)
                 || (boardsPopover != null && boardsPopover.getVisibility() == View.VISIBLE)
                 || (stylePopover != null && stylePopover.getVisibility() == View.VISIBLE);
@@ -2052,7 +2230,7 @@ public class OverlayService extends Service {
 
     private void applyDockPlacement() {
         if (dockContainer == null || dockPill == null
-                || penPopover == null || hlPopover == null
+                || penPopover == null || hlPopover == null || inkToTextPopover == null
                 || shapesPopover == null || boardsPopover == null || stylePopover == null) {
             return;
         }
@@ -2107,6 +2285,7 @@ public class OverlayService extends Service {
     private void addPopoversToDock() {
         dockContainer.addView(penPopover, popoverLayoutParams());
         dockContainer.addView(hlPopover, popoverLayoutParams());
+        dockContainer.addView(inkToTextPopover, popoverLayoutParams());
         dockContainer.addView(shapesPopover, popoverLayoutParams());
         dockContainer.addView(boardsPopover, popoverLayoutParams());
         dockContainer.addView(stylePopover, popoverLayoutParams());

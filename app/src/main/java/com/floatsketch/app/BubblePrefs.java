@@ -144,7 +144,8 @@ public final class BubblePrefs {
         NONE("None"),
         DOTS("Dots"),
         GRAPH("Graph"),
-        RULED("Ruled");
+        RULED("Ruled"),
+        CORNELL("Cornell");
 
         public final String label;
 

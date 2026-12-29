@@ -1,6 +1,7 @@
 package com.floatsketch.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -8,7 +9,11 @@ import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -18,7 +23,9 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -28,20 +35,39 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import com.google.mlkit.vision.digitalink.recognition.Ink;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * Full-screen distraction-free multi-page editorial notebook editor.
- * Persists pages and thumbnail locally via LibraryStore (filesDir/notebooks/).
+ * FloatSketch v5.0.1 Editorial Notebook Studio:
+ * - Segmented mode switcher: Draw | Text Page | Hybrid
+ * - Full-page scrollable editable text document with formatting bar (H1/Body, Bullet, Checklist, S/M/L, Serif/Sans, Copy)
+ * - Active Ink-to-Text (A✎) pen mode with 1,000ms auto-convert, floating ✓ Convert pill, Pack Manager & Convert Whole Page
+ * - Complete page management: Prev/Next, visual Page Sorter Grid, Add, Duplicate, Move Left/Right, Delete, per-page Board & Cornell template
  */
 public class NoteStudioActivity extends Activity {
 
     public static final String EXTRA_NOTEBOOK_ID = "extra_notebook_id";
+
+    private static final String DOC_DRAW = "DRAW";
+    private static final String DOC_TEXT = "TEXT";
+    private static final String DOC_HYBRID = "HYBRID";
+
+    private static final float[] DOC_SIZES_SP = new float[] { 14f, 17f, 21f };
+    private static final String[] DOC_SIZE_LABELS = new String[] { "S", "M", "L" };
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final Runnable autoSaveRunnable = this::persistNotebookAsync;
 
     private BubblePrefs prefs;
     private ThemePalette palette;
@@ -51,20 +77,44 @@ public class NoteStudioActivity extends Activity {
     private final List<JSONObject> pages = new ArrayList<>();
     private int currentPageIndex = 0;
 
-    private SketchView sketchView;
+    // Per-page document state
+    private String currentDocMode = DOC_DRAW;
+    private int docSizeIdx = 1; // M (17sp)
+    private boolean docSerif = true;
+    private boolean suppressDocWatcher = false;
+
+    // Views
     private EditText titleInput;
+    private TextView savedStatusPill;
+    private TextView modeDrawBtn;
+    private TextView modeTextBtn;
+    private TextView modeHybridBtn;
     private TextView pageIndicator;
+
+    private LinearLayout workspaceSplit;
+    private FrameLayout canvasStage;
+    private SketchView sketchView;
+    private ScrollView textPageScroll;
+    private EditText documentInput;
+    private View formattingBar;
+    private TextView fmtSizeBtn;
+    private TextView fmtFontBtn;
     private LinearLayout wristRestShield;
     private TextView zoomPill;
+    private TextView convertNowPill;
 
-    // Popovers
+    // Popovers & Modals
     private LinearLayout penMenu;
     private LinearLayout hlMenu;
+    private LinearLayout inkToTextMenu;
+    private TextView packStatusPill;
     private LinearLayout boardsMenu;
     private ColorStudioView colorStudio;
     private LinearLayout ocrBar;
     private TextView ocrTextView;
     private String lastOcrText = "";
+    private FrameLayout pageGridOverlay;
+    private LinearLayout pageGridContainer;
 
     private LinearLayout textPromptBar;
     private EditText textPromptInput;
@@ -73,6 +123,7 @@ public class NoteStudioActivity extends Activity {
 
     // Toolbar icons
     private IconGlyphView penBtn;
+    private IconGlyphView inkToTextBtn;
     private IconGlyphView hlBtn;
     private IconGlyphView textBtn;
     private IconGlyphView handBtn;
@@ -93,21 +144,52 @@ public class NoteStudioActivity extends Activity {
         ctrl.setAppearanceLightStatusBars(!palette.isDark);
         ctrl.setAppearanceLightNavigationBars(!palette.isDark);
 
-        String requestedId = getIntent().getStringExtra(EXTRA_NOTEBOOK_ID);
-        loadOrInitNotebook(requestedId);
+        loadOrInitNotebook(getIntent().getStringExtra(EXTRA_NOTEBOOK_ID));
 
         View root = buildUi();
         root.setFilterTouchesWhenObscured(true);
         setContentView(root);
 
-        applyCurrentPageToCanvas();
+        applyCurrentPageToViews();
         refreshToolbarState();
+        refreshPackStatusUi();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        persistNotebookNow();
+        handler.removeCallbacks(autoSaveRunnable);
+        persistNotebookSync();
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        ioExecutor.shutdown();
+        super.onDestroy();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (pageGridOverlay != null && pageGridOverlay.getVisibility() == View.VISIBLE) {
+            pageGridOverlay.setVisibility(View.GONE);
+            return;
+        }
+        if (textPromptBar != null && textPromptBar.getVisibility() == View.VISIBLE) {
+            hideTextPrompt();
+            return;
+        }
+        if (ocrBar != null && ocrBar.getVisibility() == View.VISIBLE) {
+            ocrBar.setVisibility(View.GONE);
+            return;
+        }
+        if (isAnyPopoverOpen()) {
+            closePopovers();
+            return;
+        }
+        persistNotebookSync();
+        super.onBackPressed();
     }
 
     private void loadOrInitNotebook(String requestedId) {
@@ -130,19 +212,29 @@ public class NoteStudioActivity extends Activity {
             notebookTitle = "Untitled Note";
         }
         if (pages.isEmpty()) {
-            JSONObject blank = new JSONObject();
-            try {
-                BubblePrefs.BoardMode defMode = prefs.getDefaultBoardMode();
-                if (defMode == BubblePrefs.BoardMode.LIVE) {
-                    defMode = BubblePrefs.BoardMode.WARM_PAPER;
-                }
-                blank.put("boardMode", defMode.name());
-                blank.put("boardPattern", prefs.getDefaultBoardPattern().name());
-                blank.put("strokes", new JSONArray());
-            } catch (JSONException ignored) {
+            BubblePrefs.BoardMode defMode = prefs.getDefaultBoardMode();
+            if (defMode == BubblePrefs.BoardMode.LIVE) {
+                defMode = BubblePrefs.BoardMode.WARM_PAPER;
             }
-            pages.add(blank);
+            pages.add(makeBlankPageJson(defMode, prefs.getDefaultBoardPattern(), DOC_DRAW));
         }
+    }
+
+    private JSONObject makeBlankPageJson(BubblePrefs.BoardMode mode,
+                                         BubblePrefs.BoardPattern pattern,
+                                         String docMode) {
+        JSONObject p = new JSONObject();
+        try {
+            p.put("boardMode", mode.name());
+            p.put("boardPattern", pattern.name());
+            p.put("strokes", new JSONArray());
+            p.put("pageText", "");
+            p.put("docMode", docMode != null ? docMode : DOC_DRAW);
+            p.put("textSizeIdx", 1);
+            p.put("textSerif", true);
+        } catch (JSONException ignored) {
+        }
+        return p;
     }
 
     private View buildUi() {
@@ -154,20 +246,23 @@ public class NoteStudioActivity extends Activity {
 
         ViewCompat.setOnApplyWindowInsetsListener(column, (v, insets) -> {
             Insets bars = insets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime()
             );
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
 
-        // Top editorial header bar
-        column.addView(buildTopBar(), new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        ));
+        column.addView(buildTopBar(), matchWrap());
+        column.addView(buildModeAndPageBar(), matchWrap());
 
-        // Canvas stage
-        FrameLayout canvasStage = new FrameLayout(this);
+        // Main workspace container (supports Draw, Text Page, or Hybrid split)
+        workspaceSplit = new LinearLayout(this);
+        workspaceSplit.setOrientation(LinearLayout.VERTICAL);
+
+        // Draw stage
+        canvasStage = new FrameLayout(this);
         sketchView = new SketchView(this);
         sketchView.setBoardMode(BubblePrefs.BoardMode.WARM_PAPER);
         sketchView.setBoardPattern(prefs.getDefaultBoardPattern());
@@ -185,11 +280,23 @@ public class NoteStudioActivity extends Activity {
                 zoomPill.setVisibility(modified ? View.VISIBLE : View.GONE);
             }
         });
+        sketchView.setOnContentChangedListener(this::scheduleAutoSave);
         sketchView.setOnTextPlaceRequestListener(this::showTextPrompt);
+        sketchView.setOnInkBufferListener(new SketchView.OnInkBufferListener() {
+            @Override
+            public void onInkBufferUpdated(boolean hasBuffer) {
+                if (convertNowPill != null) {
+                    convertNowPill.setVisibility(hasBuffer ? View.VISIBLE : View.GONE);
+                }
+            }
+
+            @Override
+            public void onInkBufferFlush(Ink ink, float width, float height) {
+                convertBufferedInk(ink, width, height);
+            }
+        });
         canvasStage.addView(sketchView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-        ));
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         wristRestShield = buildWristRestShield();
         wristRestShield.setVisibility(prefs.isWristRestEnabled() ? View.VISIBLE : View.GONE);
@@ -211,54 +318,123 @@ public class NoteStudioActivity extends Activity {
         FrameLayout.LayoutParams zp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.END);
-        zp.setMargins(0, dp(12), dp(12), 0);
+        zp.setMargins(0, dp(10), dp(12), 0);
         canvasStage.addView(zoomPill, zp);
 
-        // Popovers anchored near bottom toolbar
+        // Floating ✓ Convert pill while writing in A✎ mode
+        convertNowPill = new TextView(this);
+        convertNowPill.setText("✓ Convert");
+        convertNowPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        convertNowPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        convertNowPill.setTextColor(palette.activePillText);
+        convertNowPill.setBackground(makeRounded(palette.activePillBg, dp(999), palette.border, dp(1)));
+        convertNowPill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        convertNowPill.setElevation(dp(10));
+        convertNowPill.setVisibility(View.GONE);
+        convertNowPill.setOnClickListener(v -> sketchView.flushInkBufferNow());
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        cp.setMargins(0, 0, dp(14), dp(14));
+        canvasStage.addView(convertNowPill, cp);
+
+        // Full-page editable text document layer
+        textPageScroll = new ScrollView(this);
+        textPageScroll.setFillViewport(true);
+        textPageScroll.setVerticalScrollBarEnabled(true);
+
+        documentInput = new EditText(this);
+        documentInput.setGravity(Gravity.TOP | Gravity.START);
+        documentInput.setBackground(null);
+        documentInput.setHint("Start typing or write with A✎ to add text here…");
+        documentInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        documentInput.setPadding(dp(20), dp(16), dp(20), dp(24));
+        documentInput.setLineSpacing(dp(4), 1.18f);
+        documentInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!suppressDocWatcher) {
+                    scheduleAutoSave();
+                }
+            }
+        });
+        textPageScroll.addView(documentInput, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+
+        workspaceSplit.addView(canvasStage, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        workspaceSplit.addView(textPageScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        FrameLayout stageHost = new FrameLayout(this);
+        stageHost.addView(workspaceSplit, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Popovers floating cleanly above bottom toolbar
         penMenu = buildPenEngineMenu();
         penMenu.setVisibility(View.GONE);
-        canvasStage.addView(penMenu, bottomPopoverLp());
+        stageHost.addView(penMenu, bottomPopoverLp());
 
         hlMenu = buildHighlighterMenu();
         hlMenu.setVisibility(View.GONE);
-        canvasStage.addView(hlMenu, bottomPopoverLp());
+        stageHost.addView(hlMenu, bottomPopoverLp());
+
+        inkToTextMenu = buildInkToTextMenu();
+        inkToTextMenu.setVisibility(View.GONE);
+        stageHost.addView(inkToTextMenu, bottomPopoverLp());
 
         boardsMenu = buildBoardsMenu();
         boardsMenu.setVisibility(View.GONE);
-        canvasStage.addView(boardsMenu, bottomPopoverLp());
+        stageHost.addView(boardsMenu, bottomPopoverLp());
 
         colorStudio = new ColorStudioView(this, prefs, palette, sketchView.getCurrentInkColor(), col -> {
             sketchView.setInkColor(col);
             updateColorDot();
         });
         colorStudio.setVisibility(View.GONE);
-        canvasStage.addView(colorStudio, bottomPopoverLp());
+        stageHost.addView(colorStudio, bottomPopoverLp());
 
         ocrBar = buildOcrResultBar();
         ocrBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams ocrLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        ocrLp.setMargins(dp(14), dp(14), dp(14), 0);
-        canvasStage.addView(ocrBar, ocrLp);
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        ocrLp.setMargins(dp(14), dp(12), dp(14), 0);
+        stageHost.addView(ocrBar, ocrLp);
 
         textPromptBar = buildTextPromptBar();
         textPromptBar.setVisibility(View.GONE);
         FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         tpLp.setMargins(dp(20), 0, dp(20), 0);
-        canvasStage.addView(textPromptBar, tpLp);
+        stageHost.addView(textPromptBar, tpLp);
 
-        column.addView(canvasStage, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ));
+        column.addView(stageHost, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom tool dock
-        column.addView(buildBottomToolDock(), new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        ));
+        formattingBar = buildFormattingBar();
+        formattingBar.setVisibility(View.GONE);
+        column.addView(formattingBar, matchWrap());
 
+        column.addView(buildBottomToolDock(), matchWrap());
         root.addView(column);
+
+        // Full-screen visual Page Sorter Grid modal
+        pageGridOverlay = buildPageGridOverlay();
+        pageGridOverlay.setVisibility(View.GONE);
+        root.addView(pageGridOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         return root;
     }
 
@@ -267,10 +443,13 @@ public class NoteStudioActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(palette.card);
-        bar.setPadding(dp(8), dp(8), dp(10), dp(8));
+        bar.setPadding(dp(8), dp(6), dp(12), dp(4));
 
         IconGlyphView backBtn = makeIcon(IconGlyphView.Glyph.CHEVRON_LEFT, "Back to Library", 36);
-        backBtn.setOnClickListener(v -> finish());
+        backBtn.setOnClickListener(v -> {
+            persistNotebookSync();
+            finish();
+        });
         bar.addView(backBtn);
 
         titleInput = new EditText(this);
@@ -282,29 +461,137 @@ public class NoteStudioActivity extends Activity {
         titleInput.setSingleLine(true);
         titleInput.setBackground(null);
         titleInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        titleInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (!suppressDocWatcher) scheduleAutoSave();
+            }
+        });
         bar.addView(titleInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Page navigation controls (< 1 / 3 > +)
-        IconGlyphView prevBtn = makeIcon(IconGlyphView.Glyph.CHEVRON_LEFT, "Previous page", 30);
+        savedStatusPill = new TextView(this);
+        savedStatusPill.setText("Saved ✓");
+        savedStatusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        savedStatusPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        savedStatusPill.setTextColor(palette.readyColor);
+        savedStatusPill.setBackground(makeRounded(palette.readyBg, dp(999), 0, 0));
+        savedStatusPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        bar.addView(savedStatusPill);
+        return bar;
+    }
+
+    private View buildModeAndPageBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(palette.card);
+        bar.setPadding(dp(10), dp(4), dp(10), dp(8));
+
+        // Segmented switcher: Draw | Text | Hybrid
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackground(makeRounded(palette.trackBg, dp(999), palette.border, dp(1)));
+        seg.setPadding(dp(2), dp(2), dp(2), dp(2));
+
+        modeDrawBtn = makeSegChip("Draw", () -> setDocMode(DOC_DRAW));
+        modeTextBtn = makeSegChip("Text", () -> setDocMode(DOC_TEXT));
+        modeHybridBtn = makeSegChip("Hybrid", () -> setDocMode(DOC_HYBRID));
+        seg.addView(modeDrawBtn);
+        seg.addView(modeTextBtn);
+        seg.addView(modeHybridBtn);
+        bar.addView(seg);
+
+        bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        // Interactive Page Bar (< Page X of Y > +)
+        LinearLayout pagePill = new LinearLayout(this);
+        pagePill.setOrientation(LinearLayout.HORIZONTAL);
+        pagePill.setGravity(Gravity.CENTER_VERTICAL);
+        pagePill.setBackground(makeRounded(palette.elevated, dp(999), palette.border, dp(1)));
+        pagePill.setPadding(dp(2), dp(2), dp(4), dp(2));
+
+        IconGlyphView prevBtn = makeIcon(IconGlyphView.Glyph.CHEVRON_LEFT, "Previous page", 28);
         prevBtn.setOnClickListener(v -> switchPage(currentPageIndex - 1));
-        bar.addView(prevBtn);
+        pagePill.addView(prevBtn);
 
         pageIndicator = new TextView(this);
-        pageIndicator.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        pageIndicator.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         pageIndicator.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         pageIndicator.setTextColor(palette.textPrimary);
-        pageIndicator.setPadding(dp(4), 0, dp(4), 0);
-        bar.addView(pageIndicator);
+        pageIndicator.setPadding(dp(6), dp(4), dp(6), dp(4));
+        pageIndicator.setOnClickListener(v -> openPageGrid());
+        pagePill.addView(pageIndicator);
 
-        IconGlyphView nextBtn = makeIcon(IconGlyphView.Glyph.CHEVRON_RIGHT, "Next page", 30);
+        IconGlyphView nextBtn = makeIcon(IconGlyphView.Glyph.CHEVRON_RIGHT, "Next page", 28);
         nextBtn.setOnClickListener(v -> switchPage(currentPageIndex + 1));
-        bar.addView(nextBtn);
+        pagePill.addView(nextBtn);
+
+        bar.addView(pagePill, gap(6));
 
         IconGlyphView addPageBtn = makeIcon(IconGlyphView.Glyph.PLUS, "Add page", 30);
-        addPageBtn.setOnClickListener(v -> addNewPage());
+        addPageBtn.setBackground(makeRounded(palette.elevated, dp(999), palette.border, dp(1)));
+        addPageBtn.setOnClickListener(v -> addPageAfter(currentPageIndex));
         bar.addView(addPageBtn);
 
         return bar;
+    }
+
+    private View buildFormattingBar() {
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setBackgroundColor(palette.elevated);
+        scroll.setHorizontalScrollBarEnabled(false);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        TextView h1Btn = makeMenuPill("H1 / Body", false);
+        h1Btn.setOnClickListener(v -> toggleHeadingOnCurrentLine());
+        row.addView(h1Btn, gap(6));
+
+        TextView bulletBtn = makeMenuPill("• Bullet", false);
+        bulletBtn.setOnClickListener(v -> prefixCurrentLine("• "));
+        row.addView(bulletBtn, gap(6));
+
+        TextView checkBtn = makeMenuPill("☐ Check", false);
+        checkBtn.setOnClickListener(v -> prefixCurrentLine("☐ "));
+        row.addView(checkBtn, gap(6));
+
+        fmtSizeBtn = makeMenuPill("Size: M", false);
+        fmtSizeBtn.setOnClickListener(v -> {
+            docSizeIdx = (docSizeIdx + 1) % DOC_SIZES_SP.length;
+            applyDocumentTypography();
+            scheduleAutoSave();
+        });
+        row.addView(fmtSizeBtn, gap(6));
+
+        fmtFontBtn = makeMenuPill("Serif", false);
+        fmtFontBtn.setOnClickListener(v -> {
+            docSerif = !docSerif;
+            applyDocumentTypography();
+            scheduleAutoSave();
+        });
+        row.addView(fmtFontBtn, gap(6));
+
+        TextView copyAllBtn = makeMenuPill("Copy Text", true);
+        copyAllBtn.setOnClickListener(v -> {
+            String full = documentInput.getText().toString();
+            if (full.isEmpty()) {
+                Toast.makeText(this, "Page text is empty", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(ClipData.newPlainText(notebookTitle, full));
+                Toast.makeText(this, "Full page text copied", Toast.LENGTH_SHORT).show();
+            }
+        });
+        row.addView(copyAllBtn);
+
+        scroll.addView(row);
+        return scroll;
     }
 
     private View buildBottomToolDock() {
@@ -323,11 +610,26 @@ public class NoteStudioActivity extends Activity {
                 togglePopover(penMenu);
             } else {
                 closePopovers();
+                if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
                 sketchView.setTool(SketchView.Tool.PEN);
                 refreshToolbarState();
             }
         });
         row.addView(penBtn, gap(3));
+
+        inkToTextBtn = makeIcon(IconGlyphView.Glyph.WRITE_TEXT, "Active Ink-to-Text mode (A✎)", 36);
+        inkToTextBtn.setOnClickListener(v -> {
+            if (sketchView.getTool() == SketchView.Tool.INK_TO_TEXT) {
+                togglePopover(inkToTextMenu);
+            } else {
+                activateInkToTextMode();
+            }
+        });
+        inkToTextBtn.setOnLongClickListener(v -> {
+            togglePopover(inkToTextMenu);
+            return true;
+        });
+        row.addView(inkToTextBtn, gap(3));
 
         hlBtn = makeIcon(IconGlyphView.Glyph.HIGHLIGHTER, "Highlighter engines", 36);
         hlBtn.setOnClickListener(v -> {
@@ -335,23 +637,21 @@ public class NoteStudioActivity extends Activity {
                 togglePopover(hlMenu);
             } else {
                 closePopovers();
+                if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
                 sketchView.setTool(SketchView.Tool.HIGHLIGHTER);
                 refreshToolbarState();
             }
         });
         row.addView(hlBtn, gap(3));
 
-        textBtn = makeIcon(IconGlyphView.Glyph.TEXT, "Text label", 34);
+        textBtn = makeIcon(IconGlyphView.Glyph.TEXT, "Canvas text label", 34);
         textBtn.setOnClickListener(v -> {
             closePopovers();
+            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
             sketchView.setTool(SketchView.Tool.TEXT);
             refreshToolbarState();
         });
         row.addView(textBtn, gap(3));
-
-        IconGlyphView ocrBtn = makeIcon(IconGlyphView.Glyph.WRITE_TEXT, "Convert handwriting to text", 34);
-        ocrBtn.setOnClickListener(v -> runHandwritingToText());
-        row.addView(ocrBtn, gap(3));
 
         handBtn = makeIcon(IconGlyphView.Glyph.HAND, "Pan canvas", 34);
         handBtn.setOnClickListener(v -> {
@@ -369,7 +669,6 @@ public class NoteStudioActivity extends Activity {
         });
         row.addView(eraserBtn, gap(4));
 
-        // Color Studio dot button
         FrameLayout colorWrap = new FrameLayout(this);
         colorWrap.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
         colorDot = new View(this);
@@ -377,8 +676,11 @@ public class NoteStudioActivity extends Activity {
         colorWrap.setOnClickListener(v -> togglePopover(colorStudio));
         row.addView(colorWrap, gap(4));
 
-        IconGlyphView boardsBtn = makeIcon(IconGlyphView.Glyph.BOARDS, "Boards and Wrist Rest", 34);
-        boardsBtn.setOnClickListener(v -> togglePopover(boardsMenu));
+        IconGlyphView boardsBtn = makeIcon(IconGlyphView.Glyph.BOARDS, "Board, templates & Wrist Rest", 34);
+        boardsBtn.setOnClickListener(v -> {
+            rebuildBoardsMenuContent();
+            togglePopover(boardsMenu);
+        });
         row.addView(boardsBtn, gap(4));
 
         undoBtn = makeIcon(IconGlyphView.Glyph.UNDO, "Undo", 32);
@@ -401,6 +703,551 @@ public class NoteStudioActivity extends Activity {
         return scroll;
     }
 
+    // ==================== ACTIVE INK-TO-TEXT MODE ====================
+
+    private void activateInkToTextMode() {
+        closePopovers();
+        if (currentDocMode.equals(DOC_TEXT)) {
+            setDocMode(DOC_HYBRID);
+        }
+        sketchView.setTool(SketchView.Tool.INK_TO_TEXT);
+        refreshToolbarState();
+        HandwritingEngine.checkPackStatus(this, (state, msg) -> {
+            refreshPackStatusUi();
+            if (state == HandwritingEngine.PackState.NOT_DOWNLOADED) {
+                togglePopover(inkToTextMenu);
+            }
+        });
+    }
+
+    private LinearLayout buildInkToTextMenu() {
+        LinearLayout pop = makePopoverBox();
+        pop.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("Ink-to-Text (A✎) Mode");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTextColor(palette.textPrimary);
+        pop.addView(title);
+
+        TextView hint = new TextView(this);
+        hint.setText("Write normally — pauses of 1s auto-convert straight into this page's text document.");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hint.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(250), LinearLayout.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = dp(4);
+        hlp.bottomMargin = dp(10);
+        pop.addView(hint, hlp);
+
+        packStatusPill = makeMenuPill(HandwritingEngine.getStatusLabel(HandwritingEngine.getCachedState()), false);
+        packStatusPill.setOnClickListener(v -> {
+            if (HandwritingEngine.getCachedState() != HandwritingEngine.PackState.READY) {
+                HandwritingEngine.downloadPack(this, prefs.isOfflineMode(), (state, msg) -> {
+                    refreshPackStatusUi();
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.bottomMargin = dp(8);
+        pop.addView(packStatusPill, plp);
+
+        TextView convertPageBtn = makeMenuPill("Convert Whole Page to Text", true);
+        convertPageBtn.setGravity(Gravity.CENTER);
+        convertPageBtn.setOnClickListener(v -> {
+            closePopovers();
+            convertWholePageToText();
+        });
+        pop.addView(convertPageBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return pop;
+    }
+
+    private void refreshPackStatusUi() {
+        if (packStatusPill == null) return;
+        HandwritingEngine.PackState state = HandwritingEngine.getCachedState();
+        packStatusPill.setText(HandwritingEngine.getStatusLabel(state));
+        if (state == HandwritingEngine.PackState.READY) {
+            packStatusPill.setTextColor(palette.readyColor);
+            packStatusPill.setBackground(makeRounded(palette.readyBg, dp(999), palette.readyColor, dp(1)));
+        } else if (state == HandwritingEngine.PackState.DOWNLOADING) {
+            packStatusPill.setTextColor(palette.warnColor);
+            packStatusPill.setBackground(makeRounded(palette.warnBg, dp(999), palette.warnColor, dp(1)));
+        } else {
+            packStatusPill.setTextColor(palette.activePillText);
+            packStatusPill.setBackground(makeRounded(palette.activePillBg, dp(999), 0, 0));
+        }
+    }
+
+    private void convertBufferedInk(Ink ink, float width, float height) {
+        String pre = documentInput != null ? documentInput.getText().toString() : "";
+        HandwritingEngine.recognizeWithContext(this, ink, width, height, pre, prefs.isOfflineMode(),
+                new HandwritingEngine.Callback() {
+                    @Override
+                    public void onDownloading(String statusMessage) {
+                        refreshPackStatusUi();
+                        Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override
+                    public void onResult(String recognizedText) {
+                        refreshPackStatusUi();
+                        sketchView.clearInkBuffer();
+                        appendTextToDocument(recognizedText, false);
+                        if (currentDocMode.equals(DOC_DRAW)) {
+                            lastOcrText = recognizedText;
+                            ocrTextView.setText("Added to Text Page: " + recognizedText);
+                            ocrBar.setVisibility(View.VISIBLE);
+                        }
+                        scheduleAutoSave();
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        refreshPackStatusUi();
+                        Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
+    }
+
+    private void convertWholePageToText() {
+        List<HandwritingEngine.LineChunk> chunks = sketchView.buildLineGroupedInkChunks();
+        if (chunks.isEmpty()) {
+            Toast.makeText(this, "Write something with a pen first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Converting " + chunks.size() + " line(s)…", Toast.LENGTH_SHORT).show();
+        String pre = documentInput != null ? documentInput.getText().toString() : "";
+        HandwritingEngine.recognizeLines(this, chunks, pre, prefs.isOfflineMode(),
+                new HandwritingEngine.Callback() {
+                    @Override
+                    public void onDownloading(String statusMessage) {
+                        refreshPackStatusUi();
+                        Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_LONG).show();
+                    }
+
+                    @Override
+                    public void onResult(String recognizedText) {
+                        refreshPackStatusUi();
+                        lastOcrText = recognizedText;
+                        ocrTextView.setText(recognizedText);
+                        ocrBar.setVisibility(View.VISIBLE);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        refreshPackStatusUi();
+                        Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
+    }
+
+    private void appendTextToDocument(String text, boolean newParagraph) {
+        if (text == null || text.trim().isEmpty() || documentInput == null) return;
+        Editable ed = documentInput.getText();
+        int cursor = Math.max(0, documentInput.getSelectionStart());
+        String existing = ed.toString();
+        String insert;
+        if (existing.isEmpty()) {
+            insert = text.trim();
+        } else if (newParagraph) {
+            insert = (cursor > 0 && existing.charAt(cursor - 1) == '\n')
+                    ? text.trim() + "\n"
+                    : "\n" + text.trim();
+        } else {
+            char before = cursor > 0 ? existing.charAt(cursor - 1) : '\n';
+            String prefix = (before == ' ' || before == '\n') ? "" : " ";
+            insert = prefix + text.trim();
+        }
+        suppressDocWatcher = true;
+        ed.insert(Math.min(cursor, ed.length()), insert);
+        suppressDocWatcher = false;
+        scheduleAutoSave();
+    }
+
+    // ==================== FULL-PAGE DOCUMENT MODE & FORMATTING ====================
+
+    private void setDocMode(String mode) {
+        currentDocMode = mode;
+        applyDocModeLayout();
+        scheduleAutoSave();
+    }
+
+    private void applyDocModeLayout() {
+        boolean showCanvas = !DOC_TEXT.equals(currentDocMode);
+        boolean showText = !DOC_DRAW.equals(currentDocMode);
+
+        canvasStage.setVisibility(showCanvas ? View.VISIBLE : View.GONE);
+        textPageScroll.setVisibility(showText ? View.VISIBLE : View.GONE);
+        formattingBar.setVisibility(showText ? View.VISIBLE : View.GONE);
+
+        if (DOC_HYBRID.equals(currentDocMode)) {
+            ((LinearLayout.LayoutParams) canvasStage.getLayoutParams()).weight = 0.50f;
+            ((LinearLayout.LayoutParams) textPageScroll.getLayoutParams()).weight = 0.50f;
+        } else {
+            ((LinearLayout.LayoutParams) canvasStage.getLayoutParams()).weight = 1f;
+            ((LinearLayout.LayoutParams) textPageScroll.getLayoutParams()).weight = 1f;
+        }
+        workspaceSplit.requestLayout();
+
+        styleSegChip(modeDrawBtn, DOC_DRAW.equals(currentDocMode));
+        styleSegChip(modeTextBtn, DOC_TEXT.equals(currentDocMode));
+        styleSegChip(modeHybridBtn, DOC_HYBRID.equals(currentDocMode));
+        applyDocumentThemeAndColors();
+        applyDocumentTypography();
+    }
+
+    private void applyDocumentThemeAndColors() {
+        BubblePrefs.BoardMode bm = sketchView.getBoardMode();
+        if (bm == BubblePrefs.BoardMode.LIVE) bm = BubblePrefs.BoardMode.WARM_PAPER;
+        int bg = bm.bgColor;
+        int fg = bm.isLight ? ThemePalette.ESPRESSO : ThemePalette.CREAM;
+        int hint = bm.isLight ? ThemePalette.KHAKI : 0xB3E4C7AB;
+        textPageScroll.setBackgroundColor(bg);
+        documentInput.setTextColor(fg);
+        documentInput.setHintTextColor(hint);
+    }
+
+    private void applyDocumentTypography() {
+        float sp = DOC_SIZES_SP[Math.max(0, Math.min(DOC_SIZES_SP.length - 1, docSizeIdx))];
+        documentInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        documentInput.setTypeface(docSerif ? Typeface.SERIF : Typeface.SANS_SERIF);
+        if (fmtSizeBtn != null) fmtSizeBtn.setText("Size: " + DOC_SIZE_LABELS[docSizeIdx]);
+        if (fmtFontBtn != null) fmtFontBtn.setText(docSerif ? "Serif" : "Sans");
+    }
+
+    private void prefixCurrentLine(String prefix) {
+        Editable ed = documentInput.getText();
+        int cursor = Math.max(0, documentInput.getSelectionStart());
+        String s = ed.toString();
+        int lineStart = cursor > 0 ? s.lastIndexOf('\n', cursor - 1) + 1 : 0;
+        ed.insert(lineStart, prefix);
+        documentInput.setSelection(Math.min(ed.length(), cursor + prefix.length()));
+    }
+
+    private void toggleHeadingOnCurrentLine() {
+        Editable ed = documentInput.getText();
+        int cursor = Math.max(0, documentInput.getSelectionStart());
+        String s = ed.toString();
+        int lineStart = cursor > 0 ? s.lastIndexOf('\n', cursor - 1) + 1 : 0;
+        if (s.startsWith("# ", lineStart)) {
+            ed.delete(lineStart, lineStart + 2);
+        } else {
+            ed.insert(lineStart, "# ");
+        }
+    }
+
+    // ==================== PAGE SORTER & MANAGEMENT ====================
+
+    private FrameLayout buildPageGridOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0xD81E160D);
+        overlay.setClickable(true);
+        overlay.setOnClickListener(v -> overlay.setVisibility(View.GONE));
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackground(makeRounded(palette.bg, dp(22), palette.border, dp(1)));
+        sheet.setPadding(dp(16), dp(16), dp(16), dp(16));
+        sheet.setClickable(true);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Pages");
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
+        title.setTextColor(palette.textPrimary);
+        head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        IconGlyphView close = makeIcon(IconGlyphView.Glyph.HIDE, "Close page grid", 34);
+        close.setOnClickListener(v -> overlay.setVisibility(View.GONE));
+        head.addView(close);
+        sheet.addView(head);
+
+        // Quick management actions
+        HorizontalScrollView actScroll = new HorizontalScrollView(this);
+        actScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setPadding(0, dp(10), 0, dp(12));
+
+        TextView addAfter = makeMenuPill("+ Add After", true);
+        addAfter.setOnClickListener(v -> { addPageAfter(currentPageIndex); refreshPageGrid(); });
+        actions.addView(addAfter, gap(6));
+
+        TextView dupBtn = makeMenuPill("Duplicate", false);
+        dupBtn.setOnClickListener(v -> { duplicateCurrentPage(); refreshPageGrid(); });
+        actions.addView(dupBtn, gap(6));
+
+        TextView moveL = makeMenuPill("← Move", false);
+        moveL.setOnClickListener(v -> { moveCurrentPage(-1); refreshPageGrid(); });
+        actions.addView(moveL, gap(6));
+
+        TextView moveR = makeMenuPill("Move →", false);
+        moveR.setOnClickListener(v -> { moveCurrentPage(1); refreshPageGrid(); });
+        actions.addView(moveR, gap(6));
+
+        TextView delBtn = makeMenuPill("Delete", false);
+        delBtn.setTextColor(palette.dangerText);
+        delBtn.setBackground(makeRounded(palette.dangerBg, dp(999), 0, 0));
+        delBtn.setOnClickListener(v -> confirmDeleteCurrentPage());
+        actions.addView(delBtn);
+
+        actScroll.addView(actions);
+        sheet.addView(actScroll);
+
+        ScrollView gridScroll = new ScrollView(this);
+        pageGridContainer = new LinearLayout(this);
+        pageGridContainer.setOrientation(LinearLayout.VERTICAL);
+        gridScroll.addView(pageGridContainer);
+        sheet.addView(gridScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(360)));
+
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        slp.setMargins(dp(18), dp(24), dp(18), dp(24));
+        overlay.addView(sheet, slp);
+        return overlay;
+    }
+
+    private void openPageGrid() {
+        captureCurrentPageToMemory();
+        refreshPageGrid();
+        pageGridOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void refreshPageGrid() {
+        pageGridContainer.removeAllViews();
+        int cols = getResources().getConfiguration().screenWidthDp >= 600 ? 3 : 2;
+        SketchView scratch = new SketchView(this);
+
+        for (int i = 0; i < pages.size(); i += cols) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = matchWrap();
+            rlp.bottomMargin = dp(10);
+
+            for (int c = 0; c < cols; c++) {
+                final int idx = i + c;
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (c < cols - 1) clp.setMarginEnd(dp(10));
+
+                if (idx >= pages.size()) {
+                    row.addView(new View(this), clp);
+                    continue;
+                }
+
+                JSONObject pageObj = pages.get(idx);
+                boolean active = (idx == currentPageIndex);
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(8), dp(8), dp(8), dp(8));
+                card.setBackground(makeRounded(
+                        palette.card, dp(14),
+                        active ? palette.activePillBg : palette.border,
+                        active ? dp(2) : dp(1)));
+                card.setOnClickListener(v -> {
+                    switchPage(idx);
+                    pageGridOverlay.setVisibility(View.GONE);
+                });
+
+                FrameLayout thumbWrap = new FrameLayout(this);
+                LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(100));
+                twLp.bottomMargin = dp(6);
+
+                scratch.loadFromJson(pageObj);
+                Bitmap mini = scratch.exportThumbnailBitmap(220, 150);
+                ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setImageBitmap(mini);
+                thumbWrap.addView(iv, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+                String txt = pageObj.optString("pageText", "").trim();
+                if (!txt.isEmpty()) {
+                    TextView snippet = new TextView(this);
+                    snippet.setText(txt);
+                    snippet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+                    snippet.setMaxLines(4);
+                    BubblePrefs.BoardMode bm = BubblePrefs.BoardMode.fromName(pageObj.optString("boardMode"));
+                    snippet.setTextColor(bm.isLight ? ThemePalette.ESPRESSO : ThemePalette.CREAM);
+                    snippet.setPadding(dp(6), dp(6), dp(6), dp(6));
+                    thumbWrap.addView(snippet);
+                }
+                card.addView(thumbWrap, twLp);
+
+                TextView label = new TextView(this);
+                label.setText("Page " + (idx + 1) + (active ? " •" : ""));
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                label.setTypeface(Typeface.SERIF, active ? Typeface.BOLD : Typeface.NORMAL);
+                label.setTextColor(palette.textPrimary);
+                label.setGravity(Gravity.CENTER);
+                card.addView(label);
+                row.addView(card, clp);
+            }
+            pageGridContainer.addView(row, rlp);
+        }
+    }
+
+    private void switchPage(int targetIndex) {
+        if (targetIndex < 0 || targetIndex >= pages.size() || targetIndex == currentPageIndex) return;
+        captureCurrentPageToMemory();
+        currentPageIndex = targetIndex;
+        applyCurrentPageToViews();
+        scheduleAutoSave();
+    }
+
+    private void addPageAfter(int afterIndex) {
+        captureCurrentPageToMemory();
+        BubblePrefs.BoardMode mode = sketchView.getBoardMode();
+        if (mode == BubblePrefs.BoardMode.LIVE) mode = BubblePrefs.BoardMode.WARM_PAPER;
+        JSONObject blank = makeBlankPageJson(mode, sketchView.getBoardPattern(), currentDocMode);
+        int insertAt = Math.max(0, Math.min(pages.size(), afterIndex + 1));
+        pages.add(insertAt, blank);
+        currentPageIndex = insertAt;
+        applyCurrentPageToViews();
+        scheduleAutoSave();
+        Toast.makeText(this, "Added Page " + (insertAt + 1), Toast.LENGTH_SHORT).show();
+    }
+
+    private void duplicateCurrentPage() {
+        captureCurrentPageToMemory();
+        try {
+            JSONObject copy = new JSONObject(pages.get(currentPageIndex).toString());
+            pages.add(currentPageIndex + 1, copy);
+            currentPageIndex++;
+            applyCurrentPageToViews();
+            scheduleAutoSave();
+            Toast.makeText(this, "Page duplicated", Toast.LENGTH_SHORT).show();
+        } catch (JSONException ignored) {
+        }
+    }
+
+    private void moveCurrentPage(int delta) {
+        int target = currentPageIndex + delta;
+        if (target < 0 || target >= pages.size()) return;
+        captureCurrentPageToMemory();
+        Collections.swap(pages, currentPageIndex, target);
+        currentPageIndex = target;
+        applyCurrentPageToViews();
+        scheduleAutoSave();
+    }
+
+    private void confirmDeleteCurrentPage() {
+        if (pages.size() <= 1) {
+            Toast.makeText(this, "A notebook needs at least 1 page", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Delete Page " + (currentPageIndex + 1) + "?")
+                .setMessage("This page's drawings and text will be removed permanently.")
+                .setPositiveButton("Delete", (d, w) -> {
+                    pages.remove(currentPageIndex);
+                    if (currentPageIndex >= pages.size()) currentPageIndex = pages.size() - 1;
+                    applyCurrentPageToViews();
+                    persistNotebookAsync();
+                    if (pageGridOverlay.getVisibility() == View.VISIBLE) {
+                        refreshPageGrid();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void captureCurrentPageToMemory() {
+        if (currentPageIndex < 0 || currentPageIndex >= pages.size()) return;
+        JSONObject p = sketchView.toJson();
+        try {
+            p.put("pageText", documentInput != null ? documentInput.getText().toString() : "");
+            p.put("docMode", currentDocMode);
+            p.put("textSizeIdx", docSizeIdx);
+            p.put("textSerif", docSerif);
+        } catch (JSONException ignored) {
+        }
+        pages.set(currentPageIndex, p);
+    }
+
+    private void applyCurrentPageToViews() {
+        if (currentPageIndex < 0 || currentPageIndex >= pages.size()) return;
+        JSONObject p = pages.get(currentPageIndex);
+        sketchView.loadFromJson(p);
+        suppressDocWatcher = true;
+        documentInput.setText(p.optString("pageText", ""));
+        currentDocMode = p.optString("docMode", DOC_DRAW);
+        docSizeIdx = Math.max(0, Math.min(DOC_SIZES_SP.length - 1, p.optInt("textSizeIdx", 1)));
+        docSerif = p.optBoolean("textSerif", true);
+        suppressDocWatcher = false;
+
+        applyDocModeLayout();
+        pageIndicator.setText("Page " + (currentPageIndex + 1) + " of " + pages.size());
+    }
+
+    private void scheduleAutoSave() {
+        if (savedStatusPill != null) {
+            savedStatusPill.setText("Saving…");
+            savedStatusPill.setTextColor(palette.warnColor);
+            savedStatusPill.setBackground(makeRounded(palette.warnBg, dp(999), 0, 0));
+        }
+        handler.removeCallbacks(autoSaveRunnable);
+        handler.postDelayed(autoSaveRunnable, 350);
+    }
+
+    private void persistNotebookAsync() {
+        captureCurrentPageToMemory();
+        final String title = safeTitle();
+        final JSONArray snapshot = buildPagesSnapshot();
+        final Bitmap thumb = sketchView.exportThumbnailBitmap(360, 260);
+        ioExecutor.execute(() -> {
+            try {
+                LibraryStore.saveNotebook(getApplicationContext(), notebookId, title, snapshot, thumb);
+            } finally {
+                if (thumb != null && !thumb.isRecycled()) thumb.recycle();
+            }
+            handler.post(() -> {
+                if (savedStatusPill != null) {
+                    savedStatusPill.setText("Saved ✓");
+                    savedStatusPill.setTextColor(palette.readyColor);
+                    savedStatusPill.setBackground(makeRounded(palette.readyBg, dp(999), 0, 0));
+                }
+            });
+        });
+    }
+
+    private void persistNotebookSync() {
+        captureCurrentPageToMemory();
+        String title = safeTitle();
+        JSONArray snapshot = buildPagesSnapshot();
+        Bitmap thumb = sketchView.exportThumbnailBitmap(360, 260);
+        try {
+            LibraryStore.saveNotebook(this, notebookId, title, snapshot, thumb);
+        } finally {
+            if (thumb != null && !thumb.isRecycled()) thumb.recycle();
+        }
+    }
+
+    private String safeTitle() {
+        String title = titleInput != null ? titleInput.getText().toString().trim() : notebookTitle;
+        if (title.isEmpty()) title = "Untitled Note";
+        notebookTitle = title;
+        return title;
+    }
+
+    private JSONArray buildPagesSnapshot() {
+        JSONArray arr = new JSONArray();
+        for (JSONObject p : pages) {
+            arr.put(p);
+        }
+        return arr;
+    }
+
+    // ==================== MENUS & HELPERS ====================
+
     private LinearLayout buildPenEngineMenu() {
         LinearLayout pop = makePopoverBox();
         for (SketchView.PenEngine engine : SketchView.PenEngine.values()) {
@@ -411,7 +1258,6 @@ public class NoteStudioActivity extends Activity {
                 sketchView.setTool(SketchView.Tool.PEN);
                 closePopovers();
                 refreshToolbarState();
-                Toast.makeText(this, engine.label + " pen", Toast.LENGTH_SHORT).show();
             });
             pop.addView(tv, menuItemLp());
         }
@@ -428,7 +1274,6 @@ public class NoteStudioActivity extends Activity {
                 sketchView.setTool(SketchView.Tool.HIGHLIGHTER);
                 closePopovers();
                 refreshToolbarState();
-                Toast.makeText(this, engine.label + " highlighter", Toast.LENGTH_SHORT).show();
             });
             pop.addView(tv, menuItemLp());
         }
@@ -438,7 +1283,13 @@ public class NoteStudioActivity extends Activity {
     private LinearLayout buildBoardsMenu() {
         LinearLayout pop = makePopoverBox();
         pop.setOrientation(LinearLayout.VERTICAL);
+        return pop;
+    }
 
+    private void rebuildBoardsMenuContent() {
+        boardsMenu.removeAllViews();
+        HorizontalScrollView bScroll = new HorizontalScrollView(this);
+        bScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout boardRow = new LinearLayout(this);
         boardRow.setOrientation(LinearLayout.HORIZONTAL);
         for (BubblePrefs.BoardMode mode : BubblePrefs.BoardMode.values()) {
@@ -446,12 +1297,17 @@ public class NoteStudioActivity extends Activity {
             TextView tv = makeMenuPill(mode.label, mode == sketchView.getBoardMode());
             tv.setOnClickListener(v -> {
                 sketchView.setBoardMode(mode);
+                applyDocumentThemeAndColors();
+                scheduleAutoSave();
                 closePopovers();
             });
             boardRow.addView(tv, menuItemLp());
         }
-        pop.addView(boardRow);
+        bScroll.addView(boardRow);
+        boardsMenu.addView(bScroll);
 
+        HorizontalScrollView pScroll = new HorizontalScrollView(this);
+        pScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout patRow = new LinearLayout(this);
         patRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
@@ -461,6 +1317,7 @@ public class NoteStudioActivity extends Activity {
             TextView tv = makeMenuPill(pat.label, pat == sketchView.getBoardPattern());
             tv.setOnClickListener(v -> {
                 sketchView.setBoardPattern(pat);
+                scheduleAutoSave();
                 closePopovers();
             });
             patRow.addView(tv, menuItemLp());
@@ -474,8 +1331,8 @@ public class NoteStudioActivity extends Activity {
             closePopovers();
         });
         patRow.addView(wr, menuItemLp());
-        pop.addView(patRow, prLp);
-        return pop;
+        pScroll.addView(patRow);
+        boardsMenu.addView(pScroll, prLp);
     }
 
     private LinearLayout buildOcrResultBar() {
@@ -487,13 +1344,15 @@ public class NoteStudioActivity extends Activity {
 
         ocrTextView = new TextView(this);
         ocrTextView.setTextColor(palette.textPrimary);
-        ocrTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        ocrTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         ocrTextView.setTypeface(Typeface.SERIF);
+        ocrTextView.setMaxLines(6);
         bar.addView(ocrTextView);
 
+        HorizontalScrollView actScroll = new HorizontalScrollView(this);
+        actScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.END);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = dp(10);
@@ -502,7 +1361,7 @@ public class NoteStudioActivity extends Activity {
         dismiss.setOnClickListener(v -> ocrBar.setVisibility(View.GONE));
         row.addView(dismiss, menuItemLp());
 
-        TextView copy = makeMenuPill("Copy Text", false);
+        TextView copy = makeMenuPill("Copy", false);
         copy.setOnClickListener(v -> {
             ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cb != null) {
@@ -513,14 +1372,25 @@ public class NoteStudioActivity extends Activity {
         });
         row.addView(copy, menuItemLp());
 
-        TextView replace = makeMenuPill("Replace Strokes", true);
-        replace.setOnClickListener(v -> {
-            sketchView.replacePenStrokesWithText(lastOcrText);
+        TextView toDoc = makeMenuPill("Append to Text", false);
+        toDoc.setOnClickListener(v -> {
+            appendTextToDocument(lastOcrText, true);
+            if (currentDocMode.equals(DOC_DRAW)) setDocMode(DOC_HYBRID);
             ocrBar.setVisibility(View.GONE);
         });
-        row.addView(replace, menuItemLp());
+        row.addView(toDoc, menuItemLp());
 
-        bar.addView(row, rlp);
+        TextView replace = makeMenuPill("Replace Strokes", true);
+        replace.setOnClickListener(v -> {
+            appendTextToDocument(lastOcrText, true);
+            sketchView.removeAllPenStrokes();
+            if (currentDocMode.equals(DOC_DRAW)) setDocMode(DOC_HYBRID);
+            ocrBar.setVisibility(View.GONE);
+        });
+        row.addView(replace);
+
+        actScroll.addView(row);
+        bar.addView(actScroll, rlp);
         return bar;
     }
 
@@ -582,34 +1452,6 @@ public class NoteStudioActivity extends Activity {
         textPromptBar.setVisibility(View.GONE);
     }
 
-    private void runHandwritingToText() {
-        if (!sketchView.hasPenStrokes()) {
-            Toast.makeText(this, "Write something with a pen first", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        closePopovers();
-        Toast.makeText(this, "Recognizing handwriting…", Toast.LENGTH_SHORT).show();
-        HandwritingEngine.recognize(this, sketchView.buildMlKitInk(), prefs.isOfflineMode(),
-                new HandwritingEngine.Callback() {
-                    @Override
-                    public void onDownloading(String statusMessage) {
-                        Toast.makeText(NoteStudioActivity.this, statusMessage, Toast.LENGTH_LONG).show();
-                    }
-
-                    @Override
-                    public void onResult(String recognizedText) {
-                        lastOcrText = recognizedText;
-                        ocrTextView.setText(recognizedText);
-                        ocrBar.setVisibility(View.VISIBLE);
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        Toast.makeText(NoteStudioActivity.this, message, Toast.LENGTH_LONG).show();
-                    }
-                });
-    }
-
     private LinearLayout buildWristRestShield() {
         LinearLayout shield = new LinearLayout(this);
         shield.setOrientation(LinearLayout.VERTICAL);
@@ -663,60 +1505,6 @@ public class NoteStudioActivity extends Activity {
         return shield;
     }
 
-    private void switchPage(int targetIndex) {
-        if (targetIndex < 0 || targetIndex >= pages.size() || targetIndex == currentPageIndex) return;
-        captureCurrentPageToMemory();
-        currentPageIndex = targetIndex;
-        applyCurrentPageToCanvas();
-        persistNotebookNow();
-    }
-
-    private void addNewPage() {
-        captureCurrentPageToMemory();
-        JSONObject blank = new JSONObject();
-        try {
-            blank.put("boardMode", sketchView.getBoardMode().name());
-            blank.put("boardPattern", sketchView.getBoardPattern().name());
-            blank.put("strokes", new JSONArray());
-        } catch (JSONException ignored) {
-        }
-        pages.add(blank);
-        currentPageIndex = pages.size() - 1;
-        applyCurrentPageToCanvas();
-        persistNotebookNow();
-    }
-
-    private void captureCurrentPageToMemory() {
-        if (currentPageIndex >= 0 && currentPageIndex < pages.size()) {
-            pages.set(currentPageIndex, sketchView.toJson());
-        }
-    }
-
-    private void applyCurrentPageToCanvas() {
-        if (currentPageIndex >= 0 && currentPageIndex < pages.size()) {
-            sketchView.loadFromJson(pages.get(currentPageIndex));
-        }
-        pageIndicator.setText((currentPageIndex + 1) + " / " + pages.size());
-    }
-
-    private void persistNotebookNow() {
-        captureCurrentPageToMemory();
-        String title = titleInput != null ? titleInput.getText().toString().trim() : notebookTitle;
-        if (title.isEmpty()) title = "Untitled Note";
-        notebookTitle = title;
-
-        JSONArray arr = new JSONArray();
-        for (JSONObject p : pages) {
-            arr.put(p);
-        }
-        Bitmap thumb = sketchView.exportThumbnailBitmap(360, 260);
-        try {
-            LibraryStore.saveNotebook(this, notebookId, notebookTitle, arr, thumb);
-        } finally {
-            thumb.recycle();
-        }
-    }
-
     private void exportPage(ScreenCaptureService.ExportAction action) {
         Bitmap bmp = sketchView.exportToBitmap();
         try {
@@ -729,19 +1517,32 @@ public class NoteStudioActivity extends Activity {
     private void togglePopover(View target) {
         boolean show = (target.getVisibility() != View.VISIBLE);
         closePopovers();
-        if (show) target.setVisibility(View.VISIBLE);
+        if (show) {
+            if (target == inkToTextMenu) refreshPackStatusUi();
+            target.setVisibility(View.VISIBLE);
+        }
     }
 
     private void closePopovers() {
         penMenu.setVisibility(View.GONE);
         hlMenu.setVisibility(View.GONE);
+        inkToTextMenu.setVisibility(View.GONE);
         boardsMenu.setVisibility(View.GONE);
         colorStudio.setVisibility(View.GONE);
+    }
+
+    private boolean isAnyPopoverOpen() {
+        return penMenu.getVisibility() == View.VISIBLE
+                || hlMenu.getVisibility() == View.VISIBLE
+                || inkToTextMenu.getVisibility() == View.VISIBLE
+                || boardsMenu.getVisibility() == View.VISIBLE
+                || colorStudio.getVisibility() == View.VISIBLE;
     }
 
     private void refreshToolbarState() {
         SketchView.Tool t = sketchView.getTool();
         penBtn.setActive(t == SketchView.Tool.PEN);
+        inkToTextBtn.setActive(t == SketchView.Tool.INK_TO_TEXT);
         hlBtn.setActive(t == SketchView.Tool.HIGHLIGHTER);
         textBtn.setActive(t == SketchView.Tool.TEXT);
         handBtn.setActive(t == SketchView.Tool.HAND);
@@ -755,6 +1556,21 @@ public class NoteStudioActivity extends Activity {
         gd.setColor(sketchView.getCurrentInkColor());
         gd.setStroke(dp(1), palette.border);
         colorDot.setBackground(gd);
+    }
+
+    private TextView makeSegChip(String label, Runnable onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        tv.setOnClickListener(v -> onClick.run());
+        return tv;
+    }
+
+    private void styleSegChip(TextView tv, boolean active) {
+        tv.setTextColor(active ? palette.activePillText : palette.textSecondary);
+        tv.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+        tv.setBackground(active ? makeRounded(palette.activePillBg, dp(999), 0, 0) : null);
     }
 
     private IconGlyphView makeIcon(IconGlyphView.Glyph g, String desc, int sizeDp) {
@@ -771,7 +1587,7 @@ public class NoteStudioActivity extends Activity {
         pop.setOrientation(LinearLayout.HORIZONTAL);
         pop.setBackground(makeRounded(palette.card, dp(18), palette.border, dp(1)));
         pop.setElevation(dp(14));
-        pop.setPadding(dp(8), dp(8), dp(8), dp(8));
+        pop.setPadding(dp(10), dp(10), dp(10), dp(10));
         return pop;
     }
 
@@ -784,6 +1600,11 @@ public class NoteStudioActivity extends Activity {
         tv.setBackground(makeRounded(active ? palette.activePillBg : palette.elevated, dp(999), palette.border, dp(1)));
         tv.setPadding(dp(12), dp(7), dp(12), dp(7));
         return tv;
+    }
+
+    private LinearLayout.LayoutParams matchWrap() {
+        return new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
     }
 
     private FrameLayout.LayoutParams bottomPopoverLp() {

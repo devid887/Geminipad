@@ -53,6 +53,7 @@ public class SketchView extends View {
 
     public enum Tool {
         PEN,
+        INK_TO_TEXT,
         HIGHLIGHTER,
         ARROW,
         LINE,
@@ -116,6 +117,15 @@ public class SketchView extends View {
 
     public interface OnTextPlaceRequestListener {
         void onRequestTextAt(float worldX, float worldY);
+    }
+
+    public interface OnContentChangedListener {
+        void onContentChanged();
+    }
+
+    public interface OnInkBufferListener {
+        void onInkBufferUpdated(boolean hasBuffer);
+        void onInkBufferFlush(Ink ink, float width, float height);
     }
 
     public static final float MIN_ZOOM = 0.20f;
@@ -221,6 +231,12 @@ public class SketchView extends View {
     private float underlayW = 0f;
     private float underlayH = 0f;
     private boolean pdfPageMode = false;
+    private int pdfTintColor = 0;
+
+    // Live Ink-to-Text recognition buffer (cleared once converted)
+    private static final long INK_FLUSH_DELAY_MS = 1000L;
+    private final List<Stroke> inkBufferStrokes = new ArrayList<>();
+    private final Runnable inkFlushRunnable = this::flushInkBufferNow;
 
     private final float dotSpacing;
     private final float dotRadius;
@@ -243,6 +259,8 @@ public class SketchView extends View {
     private OnHistoryChangeListener historyChangeListener;
     private OnTransformChangeListener transformChangeListener;
     private OnTextPlaceRequestListener textPlaceRequestListener;
+    private OnContentChangedListener contentChangedListener;
+    private OnInkBufferListener inkBufferListener;
 
     // Explicit touch state machine
     private int touchState = TOUCH_IDLE;
@@ -403,6 +421,23 @@ public class SketchView extends View {
         this.textPlaceRequestListener = listener;
     }
 
+    public void setOnContentChangedListener(OnContentChangedListener listener) {
+        this.contentChangedListener = listener;
+    }
+
+    public void setOnInkBufferListener(OnInkBufferListener listener) {
+        this.inkBufferListener = listener;
+    }
+
+    public void setPdfTintColor(int argbColor) {
+        this.pdfTintColor = argbColor;
+        invalidate();
+    }
+
+    public int getPdfTintColor() {
+        return pdfTintColor;
+    }
+
     public void setPalmGuardEnabled(boolean enabled) {
         this.palmGuardEnabled = enabled;
     }
@@ -532,6 +567,7 @@ public class SketchView extends View {
         ));
         redoStack.clear();
         notifyHistoryChanged();
+        notifyContentChanged();
         invalidate();
     }
 
@@ -595,6 +631,169 @@ public class SketchView extends View {
         ));
         redoStack.clear();
         notifyHistoryChanged();
+        notifyContentChanged();
+        invalidate();
+    }
+
+    public boolean hasInkBuffer() {
+        return !inkBufferStrokes.isEmpty();
+    }
+
+    public void clearInkBuffer() {
+        handler.removeCallbacks(inkFlushRunnable);
+        if (!inkBufferStrokes.isEmpty()) {
+            inkBufferStrokes.clear();
+            if (inkBufferListener != null) {
+                inkBufferListener.onInkBufferUpdated(false);
+            }
+            invalidate();
+        }
+    }
+
+    public void flushInkBufferNow() {
+        handler.removeCallbacks(inkFlushRunnable);
+        if (inkBufferStrokes.isEmpty() || inkBufferListener == null) {
+            return;
+        }
+        Ink.Builder inkBuilder = Ink.builder();
+        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        int strokeCount = 0;
+        for (Stroke s : inkBufferStrokes) {
+            if (s.points == null || s.points.isEmpty()) continue;
+            Ink.Stroke.Builder sb = Ink.Stroke.builder();
+            for (TimedPoint tp : s.points) {
+                sb.addPoint(Ink.Point.create(tp.x, tp.y, tp.t));
+                if (tp.x < minX) minX = tp.x;
+                if (tp.x > maxX) maxX = tp.x;
+                if (tp.y < minY) minY = tp.y;
+                if (tp.y > maxY) maxY = tp.y;
+            }
+            inkBuilder.addStroke(sb.build());
+            strokeCount++;
+        }
+        if (strokeCount == 0) {
+            clearInkBuffer();
+            return;
+        }
+        float w = Math.max(1f, (maxX - minX) + dp(16f));
+        float h = Math.max(1f, (maxY - minY) + dp(16f));
+        inkBufferListener.onInkBufferFlush(inkBuilder.build(), w, h);
+    }
+
+    /**
+     * Groups all PEN strokes on the page into vertically separated lines so
+     * ML Kit preserves multi-line paragraphs cleanly.
+     */
+    public List<HandwritingEngine.LineChunk> buildLineGroupedInkChunks() {
+        List<Stroke> penStrokes = new ArrayList<>();
+        List<float[]> boundsList = new ArrayList<>();
+        List<Float> heights = new ArrayList<>();
+
+        for (Stroke s : strokes) {
+            if (s.tool != Tool.PEN || s.points == null || s.points.isEmpty()) continue;
+            float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
+            float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+            for (TimedPoint tp : s.points) {
+                if (tp.x < minX) minX = tp.x;
+                if (tp.x > maxX) maxX = tp.x;
+                if (tp.y < minY) minY = tp.y;
+                if (tp.y > maxY) maxY = tp.y;
+            }
+            penStrokes.add(s);
+            boundsList.add(new float[] { minX, minY, maxX, maxY });
+            heights.add(Math.max(4f, maxY - minY));
+        }
+
+        List<HandwritingEngine.LineChunk> result = new ArrayList<>();
+        if (penStrokes.isEmpty()) return result;
+
+        // Sort indices by vertical center Y
+        List<Integer> order = new ArrayList<>(penStrokes.size());
+        for (int i = 0; i < penStrokes.size(); i++) order.add(i);
+        order.sort((a, b) -> {
+            float cyA = (boundsList.get(a)[1] + boundsList.get(a)[3]) * 0.5f;
+            float cyB = (boundsList.get(b)[1] + boundsList.get(b)[3]) * 0.5f;
+            return Float.compare(cyA, cyB);
+        });
+
+        List<Float> sortedH = new ArrayList<>(heights);
+        sortedH.sort(Float::compare);
+        float medianH = sortedH.get(sortedH.size() / 2);
+        float lineGapThreshold = Math.max(dp(18f), medianH * 1.15f);
+
+        List<List<Integer>> lines = new ArrayList<>();
+        List<Integer> currentLine = new ArrayList<>();
+        float lineCenterSum = 0f;
+        float lineBottom = -Float.MAX_VALUE;
+
+        for (int idx : order) {
+            float[] b = boundsList.get(idx);
+            float cy = (b[1] + b[3]) * 0.5f;
+            if (currentLine.isEmpty()) {
+                currentLine.add(idx);
+                lineCenterSum = cy;
+                lineBottom = b[3];
+            } else {
+                float avgCy = lineCenterSum / currentLine.size();
+                boolean overlapsVertically = (b[1] <= lineBottom + medianH * 0.25f);
+                if (overlapsVertically || Math.abs(cy - avgCy) <= lineGapThreshold) {
+                    currentLine.add(idx);
+                    lineCenterSum += cy;
+                    if (b[3] > lineBottom) lineBottom = b[3];
+                } else {
+                    lines.add(currentLine);
+                    currentLine = new ArrayList<>();
+                    currentLine.add(idx);
+                    lineCenterSum = cy;
+                    lineBottom = b[3];
+                }
+            }
+        }
+        if (!currentLine.isEmpty()) {
+            lines.add(currentLine);
+        }
+
+        for (List<Integer> line : lines) {
+            line.sort((a, b) -> Float.compare(boundsList.get(a)[0], boundsList.get(b)[0]));
+            Ink.Builder ib = Ink.builder();
+            float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
+            float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+            for (int idx : line) {
+                Stroke s = penStrokes.get(idx);
+                Ink.Stroke.Builder sb = Ink.Stroke.builder();
+                for (TimedPoint tp : s.points) {
+                    sb.addPoint(Ink.Point.create(tp.x, tp.y, tp.t));
+                    if (tp.x < minX) minX = tp.x;
+                    if (tp.x > maxX) maxX = tp.x;
+                    if (tp.y < minY) minY = tp.y;
+                    if (tp.y > maxY) maxY = tp.y;
+                }
+                ib.addStroke(sb.build());
+            }
+            result.add(new HandwritingEngine.LineChunk(
+                    ib.build(),
+                    (maxX - minX) + dp(16f),
+                    (maxY - minY) + dp(16f)
+            ));
+        }
+        return result;
+    }
+
+    public void removeAllPenStrokes() {
+        boolean removed = false;
+        for (Stroke s : strokes) {
+            if (s.tool == Tool.PEN) {
+                removed = true;
+                break;
+            }
+        }
+        if (!removed) return;
+        pushUndoSnapshot();
+        strokes.removeIf(s -> s.tool == Tool.PEN);
+        redoStack.clear();
+        notifyHistoryChanged();
+        notifyContentChanged();
         invalidate();
     }
 
@@ -641,6 +840,7 @@ public class SketchView extends View {
     }
 
     public void loadFromJson(JSONObject root) {
+        clearInkBuffer();
         strokes.clear();
         undoStack.clear();
         redoStack.clear();
@@ -814,6 +1014,7 @@ public class SketchView extends View {
         strokes.addAll(undoStack.pop());
         invalidate();
         notifyHistoryChanged();
+        notifyContentChanged();
     }
 
     public void redo() {
@@ -823,20 +1024,24 @@ public class SketchView extends View {
         strokes.addAll(redoStack.pop());
         invalidate();
         notifyHistoryChanged();
+        notifyContentChanged();
     }
 
     public void clearCanvas() {
+        clearInkBuffer();
         if (strokes.isEmpty()) return;
         pushUndoSnapshot();
         strokes.clear();
         redoStack.clear();
         invalidate();
         notifyHistoryChanged();
+        notifyContentChanged();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         handler.removeCallbacks(holdSnapRunnable);
+        handler.removeCallbacks(inkFlushRunnable);
         cancelTransformAnimator();
         super.onDetachedFromWindow();
     }
@@ -1056,6 +1261,9 @@ public class SketchView extends View {
             for (Stroke stroke : strokes) {
                 drawStroke(canvas, stroke);
             }
+            for (Stroke stroke : inkBufferStrokes) {
+                drawStroke(canvas, stroke);
+            }
             drawActiveStroke(canvas);
             canvas.restoreToCount(layer);
             return;
@@ -1072,6 +1280,11 @@ public class SketchView extends View {
             canvas.drawRect(4f, 6f, underlayW + 4f, underlayH + 6f, pageShadowPaint);
             tempRect.set(0f, 0f, underlayW, underlayH);
             canvas.drawBitmap(underlayBitmap, null, tempRect, bitmapPaint);
+            if (pdfTintColor != 0) {
+                fillPaint.setXfermode(null);
+                fillPaint.setColor(pdfTintColor);
+                canvas.drawRect(tempRect, fillPaint);
+            }
             canvas.restore();
         } else if (boardPattern != BubblePrefs.BoardPattern.NONE) {
             float wL = toWorldX(0f);
@@ -1092,6 +1305,9 @@ public class SketchView extends View {
         canvas.translate(panX, panY);
         canvas.scale(zoomScale, zoomScale);
         for (Stroke stroke : strokes) {
+            drawStroke(canvas, stroke);
+        }
+        for (Stroke stroke : inkBufferStrokes) {
             drawStroke(canvas, stroke);
         }
         drawActiveStroke(canvas);
@@ -1138,12 +1354,34 @@ public class SketchView extends View {
             for (float y = startY; y <= bottom + lineStep; y += lineStep) {
                 canvas.drawLine(left, y, right, y, patternPaint);
             }
+        } else if (boardPattern == BubblePrefs.BoardPattern.CORNELL) {
+            // Classic Cornell study-notes layout: ruled notes area, left cue column, bottom summary band
+            float vw = Math.max(dp(360f), getWidth());
+            float vh = Math.max(dp(640f), getHeight());
+            float cueX = vw * 0.27f;
+            float summaryY = vh * 0.78f;
+            float lineStep = step * 1.25f;
+
+            patternPaint.setStyle(Paint.Style.STROKE);
+            patternPaint.setStrokeWidth(Math.max(1.0f, 1.2f / Math.max(0.25f, effectiveZoom)));
+            float startY = (float) Math.floor(top / lineStep) * lineStep;
+            for (float y = startY; y <= bottom + lineStep; y += lineStep) {
+                if (y < summaryY) {
+                    canvas.drawLine(left, y, right, y, patternPaint);
+                }
+            }
+            // Bold cue divider & summary rule in slightly stronger khaki-tinted stroke
+            patternPaint.setColor(scaleColorAlpha(color, 1.9f));
+            patternPaint.setStrokeWidth(Math.max(2f, 2.2f / Math.max(0.35f, effectiveZoom)));
+            canvas.drawLine(cueX, top, cueX, summaryY, patternPaint);
+            canvas.drawLine(left, summaryY, right, summaryY, patternPaint);
         }
     }
 
     private void drawStroke(Canvas canvas, Stroke stroke) {
         switch (stroke.tool) {
             case PEN:
+            case INK_TO_TEXT:
                 drawPenStroke(canvas, stroke.penEngine, stroke.color, stroke.strokeWidth,
                         stroke.path, stroke.points, stroke.startX, stroke.startY, stroke.isDot);
                 break;
@@ -1337,6 +1575,7 @@ public class SketchView extends View {
 
         switch (currentTool) {
             case PEN:
+            case INK_TO_TEXT:
                 drawPenStroke(canvas, penEngine, inkColor, width,
                         activePath, activePoints, startX, startY, !activeMoved);
                 break;
@@ -1488,6 +1727,9 @@ public class SketchView extends View {
             case MotionEvent.ACTION_DOWN: {
                 cancelTransformAnimator();
                 handler.removeCallbacks(holdSnapRunnable);
+                if (currentTool == Tool.INK_TO_TEXT) {
+                    handler.removeCallbacks(inkFlushRunnable);
+                }
                 snappedTool = null;
                 draggingTextIndex = -1;
                 textMoved = false;
@@ -1934,10 +2176,20 @@ public class SketchView extends View {
         snappedTool = null;
 
         if (newStroke != null) {
-            pushUndoSnapshot();
-            strokes.add(newStroke);
-            redoStack.clear();
-            notifyHistoryChanged();
+            if (newStroke.tool == Tool.INK_TO_TEXT) {
+                inkBufferStrokes.add(newStroke);
+                if (inkBufferListener != null) {
+                    inkBufferListener.onInkBufferUpdated(true);
+                }
+                handler.removeCallbacks(inkFlushRunnable);
+                handler.postDelayed(inkFlushRunnable, INK_FLUSH_DELAY_MS);
+            } else {
+                pushUndoSnapshot();
+                strokes.add(newStroke);
+                redoStack.clear();
+                notifyHistoryChanged();
+                notifyContentChanged();
+            }
         }
         invalidate();
     }
@@ -1965,7 +2217,7 @@ public class SketchView extends View {
     }
 
     private static boolean isFreehandTool(Tool tool) {
-        return tool == Tool.PEN || tool == Tool.HIGHLIGHTER || tool == Tool.ERASER;
+        return tool == Tool.PEN || tool == Tool.INK_TO_TEXT || tool == Tool.HIGHLIGHTER || tool == Tool.ERASER;
     }
 
     private static boolean isVeryLightColor(int color) {
@@ -1991,6 +2243,12 @@ public class SketchView extends View {
     private void notifyHistoryChanged() {
         if (historyChangeListener != null) {
             historyChangeListener.onHistoryChanged(!undoStack.isEmpty(), !redoStack.isEmpty());
+        }
+    }
+
+    private void notifyContentChanged() {
+        if (contentChangedListener != null) {
+            contentChangedListener.onContentChanged();
         }
     }
 

@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -19,11 +20,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -45,6 +49,8 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * FloatSketch v5.0 "Parchment & Espresso" Editorial Studio Dashboard.
@@ -59,13 +65,18 @@ public class MainActivity extends Activity {
     private static final String STATE_TAB = "state_active_tab";
     private static final int TAB_STUDIO = 0;
     private static final int TAB_LIBRARY = 1;
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_NOTEBOOKS = 1;
+    private static final int FILTER_PDFS = 2;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService importExecutor = Executors.newSingleThreadExecutor();
     private final Runnable refreshRunnable = this::refreshStatus;
 
     private BubblePrefs prefs;
     private ThemePalette palette;
     private int activeTab = TAB_STUDIO;
+    private int libraryFilter = FILTER_ALL;
 
     // Navigation containers
     private ScrollView studioScroll;
@@ -96,8 +107,12 @@ public class MainActivity extends Activity {
     private Switch autoDimSwitch;
     private Switch palmGuardSwitch;
     private Switch offlineModeSwitch;
+    private TextView packStatusPill;
 
     // Library dynamic containers
+    private TextView[] filterChips;
+    private TextView nbSectionHeader;
+    private TextView pdfSectionHeader;
     private LinearLayout notebooksContainer;
     private LinearLayout recentPdfsContainer;
     private boolean wideScreen;
@@ -127,6 +142,7 @@ public class MainActivity extends Activity {
         refreshStudioUi();
         refreshStatus();
         refreshLibrary();
+        checkHandwritingPack();
     }
 
     @Override
@@ -140,11 +156,13 @@ public class MainActivity extends Activity {
         super.onResume();
         refreshStatus();
         refreshLibrary();
+        checkHandwritingPack();
     }
 
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacks(refreshRunnable);
+        importExecutor.shutdown();
         super.onDestroy();
     }
 
@@ -169,14 +187,36 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_OPEN_PDF && resultCode == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri != null) {
-                try {
-                    getContentResolver().takePersistableUriPermission(
-                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (SecurityException ignored) {
-                }
-                openPdfAnnotator(uri.toString());
+                Toast.makeText(this, "Importing PDF to library…", Toast.LENGTH_SHORT).show();
+                final String displayName = queryDisplayName(uri);
+                importExecutor.execute(() -> {
+                    LibraryStore.PdfEntry imported =
+                            LibraryStore.importPdfFromUri(getApplicationContext(), uri, displayName);
+                    uiHandler.post(() -> {
+                        if (imported == null) {
+                            Toast.makeText(this, "Could not import PDF", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        refreshLibrary();
+                        openPdfAnnotator(imported.id);
+                    });
+                });
             }
         }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.trim().isEmpty()) return name.trim();
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "PDF Document";
     }
 
     private View buildRootView() {
@@ -302,7 +342,7 @@ public class MainActivity extends Activity {
         );
         outer.addView(content, contentLp);
 
-        content.addView(buildHeader("FloatSketch", "5.0", true), matchWrap());
+        content.addView(buildHeader("FloatSketch", "5.0.1", true), matchWrap());
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Editorial notes, PDF annotations & quiet screen sketching");
@@ -598,7 +638,51 @@ public class MainActivity extends Activity {
         );
         offlineModeSwitch = (Switch) offlineRow.getChildAt(1);
         card.addView(offlineRow);
+
+        TextView packLabel = makeRowTitle("Handwriting Pack (en-US)");
+        LinearLayout.LayoutParams plLbl = matchWrap();
+        plLbl.topMargin = dp(14);
+        plLbl.bottomMargin = dp(6);
+        card.addView(packLabel, plLbl);
+
+        packStatusPill = new TextView(this);
+        packStatusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        packStatusPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        packStatusPill.setGravity(Gravity.CENTER);
+        packStatusPill.setPadding(dp(14), dp(10), dp(14), dp(10));
+        packStatusPill.setClickable(true);
+        packStatusPill.setFocusable(true);
+        packStatusPill.setOnClickListener(v -> {
+            if (HandwritingEngine.getCachedState() != HandwritingEngine.PackState.READY) {
+                HandwritingEngine.downloadPack(this, prefs.isOfflineMode(), (state, msg) -> {
+                    refreshPackStatusUi();
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+        card.addView(packStatusPill, matchWrap());
+        refreshPackStatusUi();
         return card;
+    }
+
+    private void checkHandwritingPack() {
+        HandwritingEngine.checkPackStatus(this, (state, msg) -> refreshPackStatusUi());
+    }
+
+    private void refreshPackStatusUi() {
+        if (packStatusPill == null) return;
+        HandwritingEngine.PackState state = HandwritingEngine.getCachedState();
+        packStatusPill.setText(HandwritingEngine.getStatusLabel(state));
+        if (state == HandwritingEngine.PackState.READY) {
+            packStatusPill.setTextColor(palette.readyColor);
+            packStatusPill.setBackground(makeRipple(palette.readyBg, dp(999), palette.readyColor, dp(1)));
+        } else if (state == HandwritingEngine.PackState.DOWNLOADING) {
+            packStatusPill.setTextColor(palette.warnColor);
+            packStatusPill.setBackground(makeRipple(palette.warnBg, dp(999), palette.warnColor, dp(1)));
+        } else {
+            packStatusPill.setTextColor(palette.activePillText);
+            packStatusPill.setBackground(makeRipple(palette.activePillBg, dp(999), 0, 0));
+        }
     }
 
     private View buildDefaultBoardCard() {
@@ -668,6 +752,8 @@ public class MainActivity extends Activity {
         LinearLayout patternTrack = makeSegmentTrack(0);
         for (BubblePrefs.BoardPattern pattern : BubblePrefs.BoardPattern.values()) {
             TextView pill = makeSegmentPill(pattern.label);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            pill.setPadding(dp(3), dp(8), dp(3), dp(8));
             pill.setOnClickListener(v -> {
                 prefs.setDefaultBoardPattern(pattern);
                 onPrefsChanged();
@@ -769,20 +855,48 @@ public class MainActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         content.addView(actions);
 
-        TextView nbHeader = makeSectionHeader("Notebooks");
+        // Library filter chips: All | Notebooks | PDFs
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams frp = matchWrap();
+        frp.bottomMargin = dp(16);
+        String[] filterLabels = new String[] { "All", "Notebooks", "PDFs" };
+        filterChips = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final int fIdx = i;
+            TextView chip = new TextView(this);
+            chip.setText(filterLabels[i]);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(14), dp(8), dp(14), dp(8));
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            chip.setOnClickListener(v -> {
+                libraryFilter = fIdx;
+                refreshLibrary();
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i < 2) clp.setMarginEnd(dp(8));
+            filterChips[i] = chip;
+            filterRow.addView(chip, clp);
+        }
+        content.addView(filterRow, frp);
+
+        nbSectionHeader = makeSectionHeader("Notebooks");
         LinearLayout.LayoutParams nhLp = matchWrap();
         nhLp.bottomMargin = dp(10);
-        content.addView(nbHeader, nhLp);
+        content.addView(nbSectionHeader, nhLp);
 
         notebooksContainer = new LinearLayout(this);
         notebooksContainer.setOrientation(LinearLayout.VERTICAL);
         content.addView(notebooksContainer, matchWrap());
 
-        TextView pdfHeader = makeSectionHeader("Recent PDFs");
+        pdfSectionHeader = makeSectionHeader("Saved PDFs");
         LinearLayout.LayoutParams phLp = matchWrap();
         phLp.topMargin = dp(22);
         phLp.bottomMargin = dp(10);
-        content.addView(pdfHeader, phLp);
+        content.addView(pdfSectionHeader, phLp);
 
         recentPdfsContainer = new LinearLayout(this);
         recentPdfsContainer.setOrientation(LinearLayout.VERTICAL);
@@ -828,92 +942,88 @@ public class MainActivity extends Activity {
     }
 
     private void refreshLibrary() {
-        if (notebooksContainer == null || recentPdfsContainer == null) {
-            return;
+        if (notebooksContainer == null || recentPdfsContainer == null) return;
+
+        if (filterChips != null) {
+            for (int i = 0; i < filterChips.length; i++) {
+                boolean active = (i == libraryFilter);
+                filterChips[i].setTextColor(active ? palette.activePillText : palette.textPrimary);
+                filterChips[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+                filterChips[i].setBackground(makeRipple(
+                        active ? palette.activePillBg : palette.card,
+                        dp(999),
+                        active ? 0 : palette.border,
+                        active ? 0 : dp(1)));
+            }
         }
+
+        boolean showNotebooks = (libraryFilter == FILTER_ALL || libraryFilter == FILTER_NOTEBOOKS);
+        boolean showPdfs = (libraryFilter == FILTER_ALL || libraryFilter == FILTER_PDFS);
+
+        nbSectionHeader.setVisibility(showNotebooks ? View.VISIBLE : View.GONE);
+        notebooksContainer.setVisibility(showNotebooks ? View.VISIBLE : View.GONE);
+        pdfSectionHeader.setVisibility(showPdfs ? View.VISIBLE : View.GONE);
+        recentPdfsContainer.setVisibility(showPdfs ? View.VISIBLE : View.GONE);
+
+        LinearLayout.LayoutParams phLp = (LinearLayout.LayoutParams) pdfSectionHeader.getLayoutParams();
+        phLp.topMargin = showNotebooks ? dp(22) : dp(0);
+        pdfSectionHeader.setLayoutParams(phLp);
+
         notebooksContainer.removeAllViews();
         recentPdfsContainer.removeAllViews();
 
         SimpleDateFormat fmt = new SimpleDateFormat("MMM d", Locale.getDefault());
-        List<LibraryStore.NotebookMeta> notebooks = LibraryStore.listNotebooks(this);
-        if (notebooks.isEmpty()) {
-            notebooksContainer.addView(makeEmptyState("No notebooks yet — tap + New Note to start writing."));
-        } else {
-            int cols = wideScreen ? 3 : 2;
-            for (int i = 0; i < notebooks.size(); i += cols) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                LinearLayout.LayoutParams rlp = matchWrap();
-                rlp.bottomMargin = dp(12);
+        int cols = wideScreen ? 3 : 2;
 
-                for (int c = 0; c < cols; c++) {
-                    int idx = i + c;
-                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                    if (c < cols - 1) clp.setMarginEnd(dp(12));
-
-                    if (idx < notebooks.size()) {
-                        row.addView(buildNotebookCard(notebooks.get(idx), fmt), clp);
-                    } else {
-                        row.addView(new View(this), clp);
+        if (showNotebooks) {
+            List<LibraryStore.NotebookMeta> notebooks = LibraryStore.listNotebooks(this);
+            if (notebooks.isEmpty()) {
+                notebooksContainer.addView(makeEmptyState("No notebooks yet — tap + New Note to start writing."));
+            } else {
+                for (int i = 0; i < notebooks.size(); i += cols) {
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams rlp = matchWrap();
+                    rlp.bottomMargin = dp(12);
+                    for (int c = 0; c < cols; c++) {
+                        int idx = i + c;
+                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                        if (c < cols - 1) clp.setMarginEnd(dp(12));
+                        if (idx < notebooks.size()) {
+                            row.addView(buildNotebookCard(notebooks.get(idx), fmt), clp);
+                        } else {
+                            row.addView(new View(this), clp);
+                        }
                     }
+                    notebooksContainer.addView(row, rlp);
                 }
-                notebooksContainer.addView(row, rlp);
             }
         }
 
-        List<LibraryStore.RecentPdf> pdfs = LibraryStore.listRecentPdfs(this);
-        if (pdfs.isEmpty()) {
-            recentPdfsContainer.addView(makeEmptyState("No PDFs opened yet — tap + Open PDF to read and annotate."));
-        } else {
-            for (int i = 0; i < pdfs.size(); i++) {
-                LibraryStore.RecentPdf pdf = pdfs.get(i);
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.HORIZONTAL);
-                card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(14), dp(12), dp(14), dp(12));
-                card.setBackground(makeRipple(palette.card, dp(16), palette.border, dp(1)));
-                card.setOnClickListener(v -> openPdfAnnotator(pdf.uriString));
-
-                IconGlyphView icon = new IconGlyphView(this, IconGlyphView.Glyph.PDF, "PDF");
-                icon.setButtonSizeDp(28);
-                icon.setClickable(false);
-                icon.setFocusable(false);
-                icon.setIdleIconColor(palette.textPrimary);
-                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                ilp.setMarginEnd(dp(12));
-                card.addView(icon, ilp);
-
-                LinearLayout info = new LinearLayout(this);
-                info.setOrientation(LinearLayout.VERTICAL);
-                TextView title = new TextView(this);
-                title.setText(pdf.title);
-                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-                title.setTypeface(Typeface.SERIF, Typeface.BOLD);
-                title.setTextColor(palette.textPrimary);
-                title.setSingleLine(true);
-                info.addView(title);
-
-                if (pdf.openedAt > 0) {
-                    TextView meta = new TextView(this);
-                    meta.setText("Opened " + fmt.format(new Date(pdf.openedAt)));
-                    meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                    meta.setTextColor(palette.textSecondary);
-                    info.addView(meta);
+        if (showPdfs) {
+            List<LibraryStore.PdfEntry> pdfs = LibraryStore.listSavedPdfs(this);
+            if (pdfs.isEmpty()) {
+                recentPdfsContainer.addView(makeEmptyState("No saved PDFs yet — tap + Open PDF to import permanently."));
+            } else {
+                for (int i = 0; i < pdfs.size(); i += cols) {
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams rlp = matchWrap();
+                    rlp.bottomMargin = dp(12);
+                    for (int c = 0; c < cols; c++) {
+                        int idx = i + c;
+                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                        if (c < cols - 1) clp.setMarginEnd(dp(12));
+                        if (idx < pdfs.size()) {
+                            row.addView(buildSavedPdfCard(pdfs.get(idx), fmt), clp);
+                        } else {
+                            row.addView(new View(this), clp);
+                        }
+                    }
+                    recentPdfsContainer.addView(row, rlp);
                 }
-                card.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-                IconGlyphView chevron = new IconGlyphView(this, IconGlyphView.Glyph.CHEVRON_RIGHT, "Open");
-                chevron.setButtonSizeDp(22);
-                chevron.setClickable(false);
-                chevron.setFocusable(false);
-                chevron.setIdleIconColor(palette.textSecondary);
-                card.addView(chevron);
-
-                LinearLayout.LayoutParams clp = matchWrap();
-                if (i < pdfs.size() - 1) clp.bottomMargin = dp(8);
-                recentPdfsContainer.addView(card, clp);
             }
         }
     }
@@ -927,15 +1037,15 @@ public class MainActivity extends Activity {
         card.setFocusable(true);
         card.setOnClickListener(v -> openNoteStudio(meta.id));
         card.setOnLongClickListener(v -> {
-            new AlertDialog.Builder(this)
-                    .setTitle("Delete notebook?")
-                    .setMessage("Remove \"" + meta.title + "\" permanently?")
-                    .setPositiveButton("Delete", (d, which) -> {
+            showItemOptionsDialog("Notebook", meta.title,
+                    newName -> {
+                        LibraryStore.renameNotebook(this, meta.id, newName);
+                        refreshLibrary();
+                    },
+                    () -> {
                         LibraryStore.deleteNotebook(this, meta.id);
                         refreshLibrary();
-                    })
-                    .setNegativeButton("Cancel", null)
-                    .show();
+                    });
             return true;
         });
 
@@ -982,6 +1092,125 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private View buildSavedPdfCard(LibraryStore.PdfEntry pdf, SimpleDateFormat fmt) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(makeRipple(palette.card, dp(18), palette.border, dp(1)));
+        card.setPadding(dp(10), dp(10), dp(10), dp(12));
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> openPdfAnnotator(pdf.id));
+        card.setOnLongClickListener(v -> {
+            showItemOptionsDialog("PDF", pdf.title,
+                    newName -> {
+                        LibraryStore.renamePdf(this, pdf.id, newName);
+                        refreshLibrary();
+                    },
+                    () -> {
+                        LibraryStore.deletePdf(this, pdf.id);
+                        refreshLibrary();
+                    });
+            return true;
+        });
+
+        FrameLayout thumbHolder = new FrameLayout(this);
+        thumbHolder.setBackground(makeRect(Color.WHITE, dp(12), palette.border, dp(1)));
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(116));
+        thLp.bottomMargin = dp(8);
+        thumbHolder.setLayoutParams(thLp);
+
+        Bitmap cover = LibraryStore.loadThumbnail(pdf.coverPath);
+        if (cover != null) {
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setImageBitmap(cover);
+            thumbHolder.addView(iv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        } else {
+            IconGlyphView placeholder = new IconGlyphView(this, IconGlyphView.Glyph.PDF, "PDF");
+            placeholder.setButtonSizeDp(32);
+            placeholder.setClickable(false);
+            placeholder.setFocusable(false);
+            placeholder.setIdleIconColor(palette.textSecondary);
+            thumbHolder.addView(placeholder, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        }
+
+        TextView pdfBadge = new TextView(this);
+        pdfBadge.setText("PDF");
+        pdfBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        pdfBadge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        pdfBadge.setTextColor(palette.activePillText);
+        pdfBadge.setBackground(makeRect(palette.activePillBg, dp(999), 0, 0));
+        pdfBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        blp.setMargins(0, dp(6), dp(6), 0);
+        thumbHolder.addView(pdfBadge, blp);
+
+        card.addView(thumbHolder);
+
+        TextView title = new TextView(this);
+        title.setText(pdf.title);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextColor(palette.textPrimary);
+        title.setSingleLine(true);
+        card.addView(title);
+
+        int total = Math.max(pdf.pageCount, pdf.getTotalVirtualPages());
+        String pagesLabel = total == 1 ? "1 page" : (total + " pages");
+        TextView info = new TextView(this);
+        info.setText(pagesLabel + " · " + fmt.format(new Date(pdf.updatedAt)));
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        info.setTextColor(palette.textSecondary);
+        info.setSingleLine(true);
+        card.addView(info);
+        return card;
+    }
+
+    private interface RenameCallback {
+        void onRename(String newName);
+    }
+
+    private void showItemOptionsDialog(String kind, String currentTitle,
+                                       RenameCallback onRename, Runnable onDelete) {
+        String[] options = new String[] { "Rename", "Delete" };
+        new AlertDialog.Builder(this)
+                .setTitle(currentTitle)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        EditText input = new EditText(this);
+                        input.setText(currentTitle);
+                        input.setSelection(currentTitle.length());
+                        input.setSingleLine(true);
+                        int pad = dp(18);
+                        FrameLayout wrap = new FrameLayout(this);
+                        wrap.setPadding(pad, dp(8), pad, 0);
+                        wrap.addView(input);
+                        new AlertDialog.Builder(this)
+                                .setTitle("Rename " + kind)
+                                .setView(wrap)
+                                .setPositiveButton("Save", (rd, rw) -> {
+                                    String next = input.getText().toString().trim();
+                                    if (!next.isEmpty()) onRename.onRename(next);
+                                })
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    } else {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Delete " + kind + "?")
+                                .setMessage("Remove \"" + currentTitle + "\" permanently?")
+                                .setPositiveButton("Delete", (dd, dw) -> onDelete.run())
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    }
+                })
+                .show();
+    }
+
     private TextView makeEmptyState(String msg) {
         TextView tv = new TextView(this);
         tv.setText(msg);
@@ -1013,9 +1242,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openPdfAnnotator(String uriString) {
+    private void openPdfAnnotator(String pdfId) {
         Intent intent = new Intent(this, PdfAnnotatorActivity.class);
-        intent.putExtra(PdfAnnotatorActivity.EXTRA_PDF_URI, uriString);
+        intent.putExtra(PdfAnnotatorActivity.EXTRA_PDF_ID, pdfId);
         startActivity(intent);
     }
 
