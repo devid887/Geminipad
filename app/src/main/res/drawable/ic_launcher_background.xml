@@ -6,44 +6,27 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Warm matte charcoal base gradient -->
-    <path android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="108"
-                android:endY="108"
-                android:startX="0"
-                android:startY="0"
-                android:type="linear">
-                <item
-                    android:color="#FF0C0C0E"
-                    android:offset="0" />
-                <item
-                    android:color="#FF151518"
-                    android:offset="0.55" />
-                <item
-                    android:color="#FF1C1C21"
-                    android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Deep Espresso base -->
+    <path
+        android:fillColor="#FF342617"
+        android:pathData="M0,0H108V108H0Z" />
 
-    <!-- Subtle warm sand and sage radial glow -->
-    <path android:pathData="M54,12A42,42 0 1,1 53.99,12Z">
+    <!-- Soft warm Khaki Bronze radial spotlight glow -->
+    <path android:pathData="M54,6A48,48 0 1,1 53.99,6Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="52"
-                android:gradientRadius="42"
+                android:centerY="50"
+                android:gradientRadius="46"
                 android:type="radial">
                 <item
-                    android:color="#33D4A373"
+                    android:color="#88765A40"
                     android:offset="0" />
                 <item
-                    android:color="#1A84A98C"
-                    android:offset="0.5" />
+                    android:color="#33765A40"
+                    android:offset="0.58" />
                 <item
-                    android:color="#000E0E10"
+                    android:color="#00342617"
                     android:offset="1" />
             </gradient>
         </aapt:attr>

@@ -2,10 +2,12 @@ package com.floatsketch.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -22,6 +24,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -36,46 +39,53 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.EnumMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * Calm Matte Studio dashboard for FloatSketch v4.5 Pre-Release.
- * Responsive 2-column layout on wide screens (screenWidthDp >= 600) and
- * centered single-column (max 560dp) on phones.
+ * FloatSketch v5.0 "Parchment & Espresso" Editorial Studio Dashboard.
+ * Switches cleanly between:
+ *  - Studio: Floating bubble designer, defaults, Offline Mode, Palm Guard & permissions
+ *  - Library: Multi-page notebooks with thumbnails & PDF Reader/Annotator launcher
  */
 public class MainActivity extends Activity {
 
-    private static final int REQ_POST_NOTIFICATIONS = 451;
-
-    private static final int BG_CHARCOAL = 0xFF0E0E10;
-    private static final int CARD_GRAPHITE = 0xFF17171A;
-    private static final int CARD_BORDER = 0xFF26262B;
-    private static final int STAGE_BG = 0xFF121215;
-    private static final int SEGMENT_TRACK = 0xFF111114;
-    private static final int TEXT_PRIMARY = 0xFFF2EFE9;
-    private static final int TEXT_SECONDARY = 0xFF8E8E98;
-    private static final int ALABASTER = 0xFFEDE9E0;
-    private static final int DARK_INK = 0xFF121214;
-    private static final int SAGE_MIST = 0xFF84A98C;
-    private static final int WARM_SAND = 0xFFD4A373;
-    private static final int TERRACOTTA = 0xFFC86D61;
-    private static final int TERRACOTTA_TEXT = 0xFFFAF8F5;
+    private static final int REQ_POST_NOTIFICATIONS = 501;
+    private static final int REQ_OPEN_PDF = 502;
+    private static final String STATE_TAB = "state_active_tab";
+    private static final int TAB_STUDIO = 0;
+    private static final int TAB_LIBRARY = 1;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable refreshRunnable = this::refreshStatus;
 
     private BubblePrefs prefs;
+    private ThemePalette palette;
+    private int activeTab = TAB_STUDIO;
 
+    // Navigation containers
+    private ScrollView studioScroll;
+    private ScrollView libraryScroll;
+    private LinearLayout navStudioBtn;
+    private IconGlyphView navStudioIcon;
+    private TextView navStudioLabel;
+    private LinearLayout navLibraryBtn;
+    private IconGlyphView navLibraryIcon;
+    private TextView navLibraryLabel;
+
+    // Studio controls
     private BubbleView previewBubble;
     private TextView previewSpecPill;
-
     private TextView primaryToggleBtn;
     private TextView overlayChipText;
     private View overlayChipDot;
     private TextView notifChipText;
     private View notifChipDot;
-
+    private final Map<BubblePrefs.AppTheme, TextView> themeButtons = new EnumMap<>(BubblePrefs.AppTheme.class);
     private final Map<BubblePrefs.Style, TextView> styleButtons = new EnumMap<>(BubblePrefs.Style.class);
     private final Map<BubblePrefs.BoardMode, LinearLayout> boardButtons = new EnumMap<>(BubblePrefs.BoardMode.class);
     private final Map<BubblePrefs.BoardPattern, TextView> patternButtons = new EnumMap<>(BubblePrefs.BoardPattern.class);
@@ -85,30 +95,51 @@ public class MainActivity extends Activity {
     private TextView alphaReadoutPill;
     private Switch autoDimSwitch;
     private Switch palmGuardSwitch;
+    private Switch offlineModeSwitch;
+
+    // Library dynamic containers
+    private LinearLayout notebooksContainer;
+    private LinearLayout recentPdfsContainer;
+    private boolean wideScreen;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new BubblePrefs(this);
+        palette = prefs.getPalette();
+        wideScreen = getResources().getConfiguration().screenWidthDp >= 600;
+
+        if (savedInstanceState != null) {
+            activeTab = savedInstanceState.getInt(STATE_TAB, TAB_STUDIO);
+        }
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         WindowInsetsControllerCompat controller =
                 new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
-        controller.setAppearanceLightStatusBars(false);
-        controller.setAppearanceLightNavigationBars(false);
+        controller.setAppearanceLightStatusBars(!palette.isDark);
+        controller.setAppearanceLightNavigationBars(!palette.isDark);
 
-        View rootView = buildContentView();
+        View rootView = buildRootView();
         rootView.setFilterTouchesWhenObscured(true);
         setContentView(rootView);
 
+        switchTab(activeTab);
         refreshStudioUi();
         refreshStatus();
+        refreshLibrary();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_TAB, activeTab);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refreshStatus();
+        refreshLibrary();
     }
 
     @Override
@@ -132,46 +163,151 @@ public class MainActivity extends Activity {
         }
     }
 
-    private View buildContentView() {
-        ScrollView scrollView = new ScrollView(this);
-        scrollView.setBackgroundColor(BG_CHARCOAL);
-        scrollView.setFillViewport(true);
-        scrollView.setVerticalScrollBarEnabled(false);
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_OPEN_PDF && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null) {
+                try {
+                    getContentResolver().takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (SecurityException ignored) {
+                }
+                openPdfAnnotator(uri.toString());
+            }
+        }
+    }
+
+    private View buildRootView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(palette.bg);
+
+        FrameLayout contentFrame = new FrameLayout(this);
+        LinearLayout.LayoutParams frameLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+
+        studioScroll = buildStudioPage();
+        libraryScroll = buildLibraryPage();
+
+        contentFrame.addView(studioScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        contentFrame.addView(libraryScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(contentFrame, frameLp);
+
+        LinearLayout bottomNav = buildBottomNav();
+        root.addView(bottomNav, matchWrap());
+
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            Insets bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            contentFrame.setPadding(bars.left, bars.top, bars.right, 0);
+            bottomNav.setPadding(dp(18) + bars.left, dp(8), dp(18) + bars.right, dp(10) + bars.bottom);
+            return insets;
+        });
+
+        return root;
+    }
+
+    private LinearLayout buildBottomNav() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER);
+        nav.setBackgroundColor(palette.navBarBg);
+        nav.setElevation(dp(8));
+
+        navStudioBtn = makeNavItem(IconGlyphView.Glyph.STUDIO, "Studio", () -> switchTab(TAB_STUDIO));
+        navStudioIcon = (IconGlyphView) navStudioBtn.getChildAt(0);
+        navStudioLabel = (TextView) navStudioBtn.getChildAt(1);
+
+        navLibraryBtn = makeNavItem(IconGlyphView.Glyph.LIBRARY, "Library", () -> switchTab(TAB_LIBRARY));
+        navLibraryIcon = (IconGlyphView) navLibraryBtn.getChildAt(0);
+        navLibraryLabel = (TextView) navLibraryBtn.getChildAt(1);
+
+        LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        nav.addView(navStudioBtn, itemLp);
+        nav.addView(navLibraryBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return nav;
+    }
+
+    private LinearLayout makeNavItem(IconGlyphView.Glyph glyph, String label, Runnable onClick) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER);
+        item.setPadding(dp(12), dp(6), dp(12), dp(6));
+        item.setClickable(true);
+        item.setFocusable(true);
+        item.setOnClickListener(v -> onClick.run());
+
+        IconGlyphView icon = new IconGlyphView(this, glyph, label);
+        icon.setButtonSizeDp(28);
+        icon.setClickable(false);
+        icon.setFocusable(false);
+        item.addView(icon);
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(2);
+        item.addView(tv, tlp);
+        return item;
+    }
+
+    private void switchTab(int tab) {
+        activeTab = tab;
+        studioScroll.setVisibility(tab == TAB_STUDIO ? View.VISIBLE : View.GONE);
+        libraryScroll.setVisibility(tab == TAB_LIBRARY ? View.VISIBLE : View.GONE);
+
+        styleNavItem(navStudioIcon, navStudioLabel, tab == TAB_STUDIO);
+        styleNavItem(navLibraryIcon, navLibraryLabel, tab == TAB_LIBRARY);
+        if (tab == TAB_LIBRARY) {
+            refreshLibrary();
+        }
+    }
+
+    private void styleNavItem(IconGlyphView icon, TextView label, boolean active) {
+        icon.setActive(active);
+        icon.setAccentColor(palette.activePillBg);
+        icon.setActiveIconColor(palette.activePillText);
+        icon.setIdleIconColor(palette.textSecondary);
+        label.setTextColor(active ? palette.textPrimary : palette.textSecondary);
+    }
+
+    // ==================== STUDIO TAB ====================
+
+    private ScrollView buildStudioPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
 
         FrameLayout outer = new FrameLayout(this);
-
-        boolean wideScreen = getResources().getConfiguration().screenWidthDp >= 600;
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(18), dp(20), dp(30));
+        content.setPadding(dp(20), dp(16), dp(20), dp(24));
 
         FrameLayout.LayoutParams contentLp = new FrameLayout.LayoutParams(
-                wideScreen ? FrameLayout.LayoutParams.MATCH_PARENT : Math.min(dp(560), getResources().getDisplayMetrics().widthPixels),
+                wideScreen
+                        ? FrameLayout.LayoutParams.MATCH_PARENT
+                        : Math.min(dp(560), getResources().getDisplayMetrics().widthPixels),
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL
         );
         outer.addView(content, contentLp);
 
-        ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
-            Insets bars = insets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-            );
-            v.setPadding(
-                    dp(20) + bars.left,
-                    dp(18) + bars.top,
-                    dp(20) + bars.right,
-                    dp(28) + bars.bottom
-            );
-            return insets;
-        });
-
-        // Header
-        content.addView(buildHeader(), matchWrap());
+        content.addView(buildHeader("FloatSketch", "5.0", true), matchWrap());
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Infinite floating canvas & quiet screen annotation");
+        subtitle.setText("Editorial notes, PDF annotations & quiet screen sketching");
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        subtitle.setTextColor(TEXT_SECONDARY);
+        subtitle.setTextColor(palette.textSecondary);
         LinearLayout.LayoutParams subLp = matchWrap();
         subLp.topMargin = dp(4);
         subLp.bottomMargin = dp(18);
@@ -181,10 +317,10 @@ public class MainActivity extends Activity {
         View permissionsCard = buildPermissionsCard();
         View ctaButton = buildPrimaryCta();
         View appearanceCard = buildAppearanceCard();
+        View inputCard = buildInputAndPrivacyCard();
         View boardCard = buildDefaultBoardCard();
 
         if (wideScreen) {
-            // Balanced 2-column tablet / landscape studio layout
             LinearLayout columns = new LinearLayout(this);
             columns.setOrientation(LinearLayout.HORIZONTAL);
             columns.setBaselineAligned(false);
@@ -198,6 +334,7 @@ public class MainActivity extends Activity {
             LinearLayout rightCol = new LinearLayout(this);
             rightCol.setOrientation(LinearLayout.VERTICAL);
             rightCol.addView(appearanceCard, cardLp(14));
+            rightCol.addView(inputCard, cardLp(14));
             rightCol.addView(boardCard, matchWrap());
 
             LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
@@ -205,62 +342,68 @@ public class MainActivity extends Activity {
             leftLp.setMarginEnd(dp(16));
             columns.addView(leftCol, leftLp);
 
-            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.56f);
-            columns.addView(rightCol, rightLp);
-
+            columns.addView(rightCol, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.56f));
             content.addView(columns, matchWrap());
         } else {
             content.addView(previewCard, cardLp(14));
             content.addView(appearanceCard, cardLp(14));
+            content.addView(inputCard, cardLp(14));
             content.addView(boardCard, cardLp(14));
             content.addView(permissionsCard, cardLp(18));
             content.addView(ctaButton, matchWrap());
         }
 
-        scrollView.addView(outer);
-        return scrollView;
+        scroll.addView(outer);
+        return scroll;
     }
 
-    private View buildHeader() {
+    private View buildHeader(String heading, String badge, boolean showThemeToggle) {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("FloatSketch");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setLetterSpacing(-0.02f);
-        title.setTextColor(TEXT_PRIMARY);
+        title.setText(heading);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 29);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextColor(palette.textPrimary);
         header.addView(title);
 
-        TextView versionPill = new TextView(this);
-        versionPill.setText("4.5.1");
-        versionPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        versionPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        versionPill.setTextColor(TEXT_SECONDARY);
-        versionPill.setPadding(dp(8), dp(3), dp(8), dp(3));
-        versionPill.setBackground(makeRect(CARD_GRAPHITE, dp(999), CARD_BORDER, dp(1)));
-        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        vp.setMarginStart(dp(10));
-        header.addView(versionPill, vp);
-        return header;
-    }
+        if (badge != null) {
+            TextView versionPill = new TextView(this);
+            versionPill.setText(badge);
+            versionPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            versionPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            versionPill.setTextColor(palette.textSecondary);
+            versionPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+            versionPill.setBackground(makeRect(palette.card, dp(999), palette.border, dp(1)));
+            LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            vp.setMarginStart(dp(10));
+            header.addView(versionPill, vp);
+        }
 
-    private View buildPrimaryCta() {
-        primaryToggleBtn = new TextView(this);
-        primaryToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
-        primaryToggleBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        primaryToggleBtn.setGravity(Gravity.CENTER);
-        primaryToggleBtn.setPadding(dp(20), dp(15), dp(20), dp(15));
-        primaryToggleBtn.setClickable(true);
-        primaryToggleBtn.setFocusable(true);
-        primaryToggleBtn.setOnClickListener(v -> toggleOverlayService());
-        return primaryToggleBtn;
+        header.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        if (showThemeToggle) {
+            IconGlyphView themeBtn = new IconGlyphView(this, IconGlyphView.Glyph.SUN_MOON, "Toggle theme");
+            themeBtn.setButtonSizeDp(36);
+            themeBtn.setIdleIconColor(palette.textPrimary);
+            themeBtn.setAccentColor(palette.card);
+            themeBtn.setOnClickListener(v -> {
+                BubblePrefs.AppTheme next = (prefs.getAppTheme() == BubblePrefs.AppTheme.PARCHMENT_LIGHT)
+                        ? BubblePrefs.AppTheme.ESPRESSO_DARK
+                        : BubblePrefs.AppTheme.PARCHMENT_LIGHT;
+                prefs.setAppTheme(next);
+                BubblePrefs.notifyPrefsChanged(this);
+                recreate();
+            });
+            header.addView(themeBtn);
+        }
+        return header;
     }
 
     private View buildPreviewCard() {
@@ -270,7 +413,7 @@ public class MainActivity extends Activity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView micro = makeMicroHeader("STUDIO PREVIEW");
+        TextView micro = makeSectionHeader("Studio Preview");
         micro.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(micro);
 
@@ -279,33 +422,26 @@ public class MainActivity extends Activity {
         card.addView(top, matchWrap());
 
         FrameLayout stage = new FrameLayout(this);
-        stage.setBackground(makeRect(STAGE_BG, dp(16), CARD_BORDER, dp(1)));
+        stage.setBackground(makeRect(palette.elevated, dp(16), palette.border, dp(1)));
         LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(136)
-        );
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(136));
         stageLp.topMargin = dp(12);
         stage.setLayoutParams(stageLp);
 
-        WarmDotBackdropView backdrop = new WarmDotBackdropView(this);
+        EditorialDotBackdrop backdrop = new EditorialDotBackdrop(this, palette.dotBackdrop);
         stage.addView(backdrop, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-        ));
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         previewBubble = new BubbleView(this);
         previewBubble.setDockedRight(true);
         previewBubble.setOnClickListener(v -> pulsePreviewDim());
         stage.addView(previewBubble, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-        ));
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
         TextView tapNote = new TextView(this);
         tapNote.setText("Tap bubble to preview idle dim");
         tapNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        tapNote.setTextColor(0xFF6B6B74);
+        tapNote.setTextColor(palette.textSecondary);
         FrameLayout.LayoutParams noteLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -320,9 +456,24 @@ public class MainActivity extends Activity {
 
     private View buildAppearanceCard() {
         LinearLayout card = makeCard();
-        card.addView(makeMicroHeader("BUBBLE APPEARANCE"));
+        card.addView(makeSectionHeader("Bubble & Theme"));
 
-        LinearLayout styleTrack = makeSegmentTrack(12);
+        LinearLayout themeTrack = makeSegmentTrack(10);
+        for (BubblePrefs.AppTheme theme : BubblePrefs.AppTheme.values()) {
+            TextView pill = makeSegmentPill(theme.label);
+            pill.setOnClickListener(v -> {
+                if (prefs.getAppTheme() != theme) {
+                    prefs.setAppTheme(theme);
+                    BubblePrefs.notifyPrefsChanged(this);
+                    recreate();
+                }
+            });
+            themeButtons.put(theme, pill);
+            themeTrack.addView(pill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        card.addView(themeTrack, matchWrap());
+
+        LinearLayout styleTrack = makeSegmentTrack(10);
         for (BubblePrefs.Style style : BubblePrefs.Style.values()) {
             TextView pill = makeSegmentPill(style.label);
             pill.setOnClickListener(v -> {
@@ -342,7 +493,7 @@ public class MainActivity extends Activity {
         chLp.bottomMargin = dp(10);
         colorHeader.setLayoutParams(chLp);
 
-        colorHeader.addView(makeRowTitle("Tone"),
+        colorHeader.addView(makeRowTitle("Bubble Tone"),
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         colorNamePill = makeMonoValuePill();
         colorHeader.addView(colorNamePill);
@@ -354,9 +505,7 @@ public class MainActivity extends Activity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams rlp = matchWrap();
-            if (r == 0) {
-                rlp.bottomMargin = dp(10);
-            }
+            if (r == 0) rlp.bottomMargin = dp(10);
             for (int c = 0; c < 4; c++) {
                 final int idx = r * 4 + c;
                 final String hex = BubblePrefs.COLOR_HEX_PRESETS[idx];
@@ -380,8 +529,8 @@ public class MainActivity extends Activity {
             card.addView(row, rlp);
         }
 
-        sizeReadoutPill = addSliderHeader(card, "Size", 16);
-        SeekBar sizeSeek = makeCalmSeekBar(BubblePrefs.MAX_SIZE_DP - BubblePrefs.MIN_SIZE_DP);
+        sizeReadoutPill = addSliderHeader(card, "Size", 14);
+        SeekBar sizeSeek = makeStyledSeekBar(BubblePrefs.MAX_SIZE_DP - BubblePrefs.MIN_SIZE_DP);
         sizeSeek.setProgress(prefs.getSizeDp() - BubblePrefs.MIN_SIZE_DP);
         sizeSeek.setOnSeekBarChangeListener(new SimpleSeekBarListener() {
             @Override
@@ -394,8 +543,8 @@ public class MainActivity extends Activity {
         });
         card.addView(sizeSeek, matchWrap());
 
-        alphaReadoutPill = addSliderHeader(card, "Opacity", 14);
-        SeekBar alphaSeek = makeCalmSeekBar(BubblePrefs.MAX_ALPHA - BubblePrefs.MIN_ALPHA);
+        alphaReadoutPill = addSliderHeader(card, "Opacity", 12);
+        SeekBar alphaSeek = makeStyledSeekBar(BubblePrefs.MAX_ALPHA - BubblePrefs.MIN_ALPHA);
         alphaSeek.setProgress(prefs.getAlphaPercent() - BubblePrefs.MIN_ALPHA);
         alphaSeek.setOnSeekBarChangeListener(new SimpleSeekBarListener() {
             @Override
@@ -408,7 +557,6 @@ public class MainActivity extends Activity {
         });
         card.addView(alphaSeek, matchWrap());
 
-        // Auto-Dim switch
         LinearLayout dimRow = makeSwitchRow(
                 "Auto-Dim when idle",
                 "Softens to 40% after 3s of inactivity",
@@ -420,8 +568,13 @@ public class MainActivity extends Activity {
         );
         autoDimSwitch = (Switch) dimRow.getChildAt(1);
         card.addView(dimRow);
+        return card;
+    }
 
-        // Palm Guard switch (hybrid palm rejection for Tab A8 & stylus tablets)
+    private View buildInputAndPrivacyCard() {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionHeader("Input & Offline"));
+
         LinearLayout palmRow = makeSwitchRow(
                 "Palm Guard",
                 "Prioritizes active stylus & OS palm rollback",
@@ -434,46 +587,23 @@ public class MainActivity extends Activity {
         palmGuardSwitch = (Switch) palmRow.getChildAt(1);
         card.addView(palmRow);
 
+        LinearLayout offlineRow = makeSwitchRow(
+                "Offline Mode",
+                "Prevents downloading the ~20MB en-US handwriting model",
+                prefs.isOfflineMode(),
+                (buttonView, checked) -> {
+                    prefs.setOfflineMode(checked);
+                    onPrefsChanged();
+                }
+        );
+        offlineModeSwitch = (Switch) offlineRow.getChildAt(1);
+        card.addView(offlineRow);
         return card;
-    }
-
-    private LinearLayout makeSwitchRow(String title, String subtitle, boolean checked,
-                                       Switch.OnCheckedChangeListener listener) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams lp = matchWrap();
-        lp.topMargin = dp(14);
-        row.setLayoutParams(lp);
-
-        LinearLayout textCol = new LinearLayout(this);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        textCol.addView(makeRowTitle(title));
-        TextView sub = new TextView(this);
-        sub.setText(subtitle);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        sub.setTextColor(TEXT_SECONDARY);
-        textCol.addView(sub);
-        row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Switch sw = new Switch(this);
-        sw.setChecked(checked);
-        sw.setThumbTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{ALABASTER, 0xFF7B7B85}
-        ));
-        sw.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{SAGE_MIST, 0xFF28282E}
-        ));
-        sw.setOnCheckedChangeListener(listener);
-        row.addView(sw);
-        return row;
     }
 
     private View buildDefaultBoardCard() {
         LinearLayout card = makeCard();
-        card.addView(makeMicroHeader("DEFAULT BOARD"));
+        card.addView(makeSectionHeader("Default Board"));
 
         BubblePrefs.BoardMode[] modes = BubblePrefs.BoardMode.values();
         for (int r = 0; r < 2; r++) {
@@ -489,9 +619,7 @@ public class MainActivity extends Activity {
                 tile.setPadding(dp(9), dp(9), dp(9), dp(9));
                 LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                         0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                if (c < 2) {
-                    tlp.setMarginEnd(dp(8));
-                }
+                if (c < 2) tlp.setMarginEnd(dp(8));
                 tile.setLayoutParams(tlp);
 
                 View dot = new View(this);
@@ -501,10 +629,10 @@ public class MainActivity extends Activity {
                 dotBg.setShape(GradientDrawable.OVAL);
                 if (mode == BubblePrefs.BoardMode.LIVE) {
                     dotBg.setColor(0x00000000);
-                    dotBg.setStroke(dp(1), WARM_SAND);
+                    dotBg.setStroke(dp(1), ThemePalette.KHAKI);
                 } else {
                     dotBg.setColor(mode.bgColor);
-                    dotBg.setStroke(dp(1), mode.isLight ? 0x5518181B : 0x55FFFFFF);
+                    dotBg.setStroke(dp(1), mode.isLight ? 0x55342617 : 0x55FBECDC);
                 }
                 dot.setBackground(dotBg);
                 tile.addView(dot, dlp);
@@ -548,13 +676,12 @@ public class MainActivity extends Activity {
             patternTrack.addView(pill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
         card.addView(patternTrack, matchWrap());
-
         return card;
     }
 
     private View buildPermissionsCard() {
         LinearLayout card = makeCard();
-        card.addView(makeMicroHeader("PERMISSIONS"));
+        card.addView(makeSectionHeader("Permissions"));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -578,27 +705,321 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private LinearLayout makePermissionChip(View.OnClickListener listener) {
-        LinearLayout chip = new LinearLayout(this);
-        chip.setOrientation(LinearLayout.HORIZONTAL);
-        chip.setGravity(Gravity.CENTER);
-        chip.setPadding(dp(12), dp(11), dp(12), dp(11));
-        chip.setClickable(true);
-        chip.setFocusable(true);
-        chip.setOnClickListener(listener);
-
-        View dot = new View(this);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
-        dlp.setMarginEnd(dp(8));
-        chip.addView(dot, dlp);
-
-        TextView label = new TextView(this);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        label.setSingleLine(true);
-        chip.addView(label);
-        return chip;
+    private View buildPrimaryCta() {
+        primaryToggleBtn = new TextView(this);
+        primaryToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        primaryToggleBtn.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        primaryToggleBtn.setGravity(Gravity.CENTER);
+        primaryToggleBtn.setPadding(dp(20), dp(15), dp(20), dp(15));
+        primaryToggleBtn.setClickable(true);
+        primaryToggleBtn.setFocusable(true);
+        primaryToggleBtn.setOnClickListener(v -> toggleOverlayService());
+        return primaryToggleBtn;
     }
+
+    // ==================== LIBRARY TAB ====================
+
+    private ScrollView buildLibraryPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+
+        FrameLayout outer = new FrameLayout(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(16), dp(20), dp(28));
+
+        FrameLayout.LayoutParams contentLp = new FrameLayout.LayoutParams(
+                wideScreen
+                        ? FrameLayout.LayoutParams.MATCH_PARENT
+                        : Math.min(dp(720), getResources().getDisplayMetrics().widthPixels),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
+        outer.addView(content, contentLp);
+
+        content.addView(buildHeader("Library", null, true), matchWrap());
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Multi-page notebooks & annotated PDF documents");
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        subtitle.setTextColor(palette.textSecondary);
+        LinearLayout.LayoutParams subLp = matchWrap();
+        subLp.topMargin = dp(4);
+        subLp.bottomMargin = dp(18);
+        content.addView(subtitle, subLp);
+
+        // Quick action row: + New Note & + Open PDF
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = matchWrap();
+        alp.bottomMargin = dp(20);
+        actions.setLayoutParams(alp);
+
+        LinearLayout newNoteBtn = makeLibraryActionBtn(
+                IconGlyphView.Glyph.NOTEBOOK, "+ New Note", true, v -> openNoteStudio(null));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        nlp.setMarginEnd(dp(10));
+        actions.addView(newNoteBtn, nlp);
+
+        LinearLayout openPdfBtn = makeLibraryActionBtn(
+                IconGlyphView.Glyph.PDF, "+ Open PDF", false, v -> pickPdfDocument());
+        actions.addView(openPdfBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        content.addView(actions);
+
+        TextView nbHeader = makeSectionHeader("Notebooks");
+        LinearLayout.LayoutParams nhLp = matchWrap();
+        nhLp.bottomMargin = dp(10);
+        content.addView(nbHeader, nhLp);
+
+        notebooksContainer = new LinearLayout(this);
+        notebooksContainer.setOrientation(LinearLayout.VERTICAL);
+        content.addView(notebooksContainer, matchWrap());
+
+        TextView pdfHeader = makeSectionHeader("Recent PDFs");
+        LinearLayout.LayoutParams phLp = matchWrap();
+        phLp.topMargin = dp(22);
+        phLp.bottomMargin = dp(10);
+        content.addView(pdfHeader, phLp);
+
+        recentPdfsContainer = new LinearLayout(this);
+        recentPdfsContainer.setOrientation(LinearLayout.VERTICAL);
+        content.addView(recentPdfsContainer, matchWrap());
+
+        scroll.addView(outer);
+        return scroll;
+    }
+
+    private LinearLayout makeLibraryActionBtn(IconGlyphView.Glyph glyph, String label,
+                                              boolean primary, View.OnClickListener listener) {
+        LinearLayout btn = new LinearLayout(this);
+        btn.setOrientation(LinearLayout.HORIZONTAL);
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(dp(14), dp(14), dp(14), dp(14));
+        btn.setBackground(makeRipple(
+                primary ? palette.activePillBg : palette.card,
+                dp(18),
+                primary ? 0 : palette.border,
+                primary ? 0 : dp(1)
+        ));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setOnClickListener(listener);
+
+        IconGlyphView icon = new IconGlyphView(this, glyph, label);
+        icon.setButtonSizeDp(24);
+        icon.setClickable(false);
+        icon.setFocusable(false);
+        icon.setIdleIconColor(primary ? palette.activePillText : palette.textPrimary);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ilp.setMarginEnd(dp(8));
+        btn.addView(icon, ilp);
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        tv.setTextColor(primary ? palette.activePillText : palette.textPrimary);
+        btn.addView(tv);
+        return btn;
+    }
+
+    private void refreshLibrary() {
+        if (notebooksContainer == null || recentPdfsContainer == null) {
+            return;
+        }
+        notebooksContainer.removeAllViews();
+        recentPdfsContainer.removeAllViews();
+
+        SimpleDateFormat fmt = new SimpleDateFormat("MMM d", Locale.getDefault());
+        List<LibraryStore.NotebookMeta> notebooks = LibraryStore.listNotebooks(this);
+        if (notebooks.isEmpty()) {
+            notebooksContainer.addView(makeEmptyState("No notebooks yet — tap + New Note to start writing."));
+        } else {
+            int cols = wideScreen ? 3 : 2;
+            for (int i = 0; i < notebooks.size(); i += cols) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rlp = matchWrap();
+                rlp.bottomMargin = dp(12);
+
+                for (int c = 0; c < cols; c++) {
+                    int idx = i + c;
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                    if (c < cols - 1) clp.setMarginEnd(dp(12));
+
+                    if (idx < notebooks.size()) {
+                        row.addView(buildNotebookCard(notebooks.get(idx), fmt), clp);
+                    } else {
+                        row.addView(new View(this), clp);
+                    }
+                }
+                notebooksContainer.addView(row, rlp);
+            }
+        }
+
+        List<LibraryStore.RecentPdf> pdfs = LibraryStore.listRecentPdfs(this);
+        if (pdfs.isEmpty()) {
+            recentPdfsContainer.addView(makeEmptyState("No PDFs opened yet — tap + Open PDF to read and annotate."));
+        } else {
+            for (int i = 0; i < pdfs.size(); i++) {
+                LibraryStore.RecentPdf pdf = pdfs.get(i);
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                card.setBackground(makeRipple(palette.card, dp(16), palette.border, dp(1)));
+                card.setOnClickListener(v -> openPdfAnnotator(pdf.uriString));
+
+                IconGlyphView icon = new IconGlyphView(this, IconGlyphView.Glyph.PDF, "PDF");
+                icon.setButtonSizeDp(28);
+                icon.setClickable(false);
+                icon.setFocusable(false);
+                icon.setIdleIconColor(palette.textPrimary);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                ilp.setMarginEnd(dp(12));
+                card.addView(icon, ilp);
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                TextView title = new TextView(this);
+                title.setText(pdf.title);
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+                title.setTextColor(palette.textPrimary);
+                title.setSingleLine(true);
+                info.addView(title);
+
+                if (pdf.openedAt > 0) {
+                    TextView meta = new TextView(this);
+                    meta.setText("Opened " + fmt.format(new Date(pdf.openedAt)));
+                    meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    meta.setTextColor(palette.textSecondary);
+                    info.addView(meta);
+                }
+                card.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                IconGlyphView chevron = new IconGlyphView(this, IconGlyphView.Glyph.CHEVRON_RIGHT, "Open");
+                chevron.setButtonSizeDp(22);
+                chevron.setClickable(false);
+                chevron.setFocusable(false);
+                chevron.setIdleIconColor(palette.textSecondary);
+                card.addView(chevron);
+
+                LinearLayout.LayoutParams clp = matchWrap();
+                if (i < pdfs.size() - 1) clp.bottomMargin = dp(8);
+                recentPdfsContainer.addView(card, clp);
+            }
+        }
+    }
+
+    private View buildNotebookCard(LibraryStore.NotebookMeta meta, SimpleDateFormat fmt) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(makeRipple(palette.card, dp(18), palette.border, dp(1)));
+        card.setPadding(dp(10), dp(10), dp(10), dp(12));
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> openNoteStudio(meta.id));
+        card.setOnLongClickListener(v -> {
+            new AlertDialog.Builder(this)
+                    .setTitle("Delete notebook?")
+                    .setMessage("Remove \"" + meta.title + "\" permanently?")
+                    .setPositiveButton("Delete", (d, which) -> {
+                        LibraryStore.deleteNotebook(this, meta.id);
+                        refreshLibrary();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return true;
+        });
+
+        FrameLayout thumbHolder = new FrameLayout(this);
+        thumbHolder.setBackground(makeRect(palette.elevated, dp(12), palette.border, dp(1)));
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(108));
+        thLp.bottomMargin = dp(8);
+        thumbHolder.setLayoutParams(thLp);
+
+        Bitmap thumb = LibraryStore.loadThumbnail(meta.thumbFile);
+        if (thumb != null) {
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setImageBitmap(thumb);
+            thumbHolder.addView(iv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        } else {
+            IconGlyphView placeholder = new IconGlyphView(this, IconGlyphView.Glyph.NOTEBOOK, "Notebook");
+            placeholder.setButtonSizeDp(32);
+            placeholder.setClickable(false);
+            placeholder.setFocusable(false);
+            placeholder.setIdleIconColor(palette.textSecondary);
+            thumbHolder.addView(placeholder, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        }
+        card.addView(thumbHolder);
+
+        TextView title = new TextView(this);
+        title.setText(meta.title);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setTextColor(palette.textPrimary);
+        title.setSingleLine(true);
+        card.addView(title);
+
+        String pagesLabel = meta.pageCount == 1 ? "1 page" : (meta.pageCount + " pages");
+        TextView info = new TextView(this);
+        info.setText(pagesLabel + " · " + fmt.format(new Date(meta.updatedAt)));
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        info.setTextColor(palette.textSecondary);
+        info.setSingleLine(true);
+        card.addView(info);
+        return card;
+    }
+
+    private TextView makeEmptyState(String msg) {
+        TextView tv = new TextView(this);
+        tv.setText(msg);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tv.setTextColor(palette.textSecondary);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(16), dp(22), dp(16), dp(22));
+        tv.setBackground(makeRect(palette.card, dp(16), palette.border, dp(1)));
+        return tv;
+    }
+
+    private void openNoteStudio(String notebookId) {
+        Intent intent = new Intent(this, NoteStudioActivity.class);
+        if (notebookId != null) {
+            intent.putExtra(NoteStudioActivity.EXTRA_NOTEBOOK_ID, notebookId);
+        }
+        startActivity(intent);
+    }
+
+    private void pickPdfDocument() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/pdf");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_OPEN_PDF);
+        } catch (Exception e) {
+            Toast.makeText(this, "No document picker available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openPdfAnnotator(String uriString) {
+        Intent intent = new Intent(this, PdfAnnotatorActivity.class);
+        intent.putExtra(PdfAnnotatorActivity.EXTRA_PDF_URI, uriString);
+        startActivity(intent);
+    }
+
+    // ==================== STUDIO HELPERS ====================
 
     private void onPrefsChanged() {
         refreshStudioUi();
@@ -606,9 +1027,7 @@ public class MainActivity extends Activity {
     }
 
     private void pulsePreviewDim() {
-        if (previewBubble == null) {
-            return;
-        }
+        if (previewBubble == null) return;
         if (!prefs.isAutoDim()) {
             previewBubble.animate().scaleX(0.90f).scaleY(0.90f).setDuration(90)
                     .withEndAction(() -> previewBubble.animate().scaleX(1f).scaleY(1f).setDuration(130).start())
@@ -638,6 +1057,11 @@ public class MainActivity extends Activity {
             previewSpecPill.setText(prefs.getSummary());
         }
 
+        BubblePrefs.AppTheme activeTheme = prefs.getAppTheme();
+        for (Map.Entry<BubblePrefs.AppTheme, TextView> e : themeButtons.entrySet()) {
+            styleSegmentPill(e.getValue(), e.getKey() == activeTheme);
+        }
+
         BubblePrefs.Style activeStyle = prefs.getStyle();
         for (Map.Entry<BubblePrefs.Style, TextView> e : styleButtons.entrySet()) {
             styleSegmentPill(e.getValue(), e.getKey() == activeStyle);
@@ -648,13 +1072,13 @@ public class MainActivity extends Activity {
             boolean active = (e.getKey() == activeBoard);
             LinearLayout tile = e.getValue();
             tile.setBackground(makeRipple(
-                    active ? ALABASTER : SEGMENT_TRACK,
+                    active ? palette.activePillBg : palette.elevated,
                     dp(12),
-                    active ? ALABASTER : CARD_BORDER,
+                    active ? palette.activePillBg : palette.border,
                     dp(1)
             ));
             TextView lbl = (TextView) tile.getChildAt(1);
-            lbl.setTextColor(active ? DARK_INK : TEXT_SECONDARY);
+            lbl.setTextColor(active ? palette.activePillText : palette.textSecondary);
             lbl.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
         }
 
@@ -672,7 +1096,7 @@ public class MainActivity extends Activity {
                 GradientDrawable gd = new GradientDrawable();
                 gd.setShape(GradientDrawable.OVAL);
                 gd.setColor(color);
-                gd.setStroke(selected ? dp(3) : dp(1), selected ? ALABASTER : 0x3AFFFFFF);
+                gd.setStroke(selected ? dp(3) : dp(1), selected ? palette.textPrimary : palette.border);
                 colorSwatches[i].setBackground(gd);
                 colorSwatches[i].setScaleX(selected ? 1.14f : 1f);
                 colorSwatches[i].setScaleY(selected ? 1.14f : 1f);
@@ -686,6 +1110,9 @@ public class MainActivity extends Activity {
         }
         if (palmGuardSwitch != null && palmGuardSwitch.isChecked() != prefs.isPalmGuardEnabled()) {
             palmGuardSwitch.setChecked(prefs.isPalmGuardEnabled());
+        }
+        if (offlineModeSwitch != null && offlineModeSwitch.isChecked() != prefs.isOfflineMode()) {
+            offlineModeSwitch.setChecked(prefs.isOfflineMode());
         }
     }
 
@@ -712,22 +1139,21 @@ public class MainActivity extends Activity {
         if (primaryToggleBtn != null) {
             if (active) {
                 primaryToggleBtn.setText("Stop FloatSketch");
-                primaryToggleBtn.setTextColor(TERRACOTTA_TEXT);
-                primaryToggleBtn.setBackground(makeRipple(TERRACOTTA, dp(999), 0x44FFFFFF, dp(1)));
+                primaryToggleBtn.setTextColor(palette.dangerText);
+                primaryToggleBtn.setBackground(makeRipple(palette.dangerBg, dp(999), palette.border, dp(1)));
             } else {
                 primaryToggleBtn.setText("Start FloatSketch");
-                primaryToggleBtn.setTextColor(DARK_INK);
-                primaryToggleBtn.setBackground(makeRipple(ALABASTER, dp(999), 0, 0));
+                primaryToggleBtn.setTextColor(palette.activePillText);
+                primaryToggleBtn.setBackground(makeRipple(palette.activePillBg, dp(999), 0, 0));
             }
         }
     }
 
     private void stylePermissionChip(LinearLayout chip, View dot, TextView text,
                                      String label, boolean granted) {
-        int accent = granted ? SAGE_MIST : WARM_SAND;
-        int bg = granted ? 0x1A84A98C : 0x14D4A373;
-        int border = granted ? 0x5584A98C : 0x88D4A373;
-        chip.setBackground(makeRipple(bg, dp(999), border, dp(1)));
+        int accent = granted ? palette.readyColor : palette.warnColor;
+        int bg = granted ? palette.readyBg : palette.warnBg;
+        chip.setBackground(makeRipple(bg, dp(999), accent, dp(1)));
 
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
@@ -735,13 +1161,11 @@ public class MainActivity extends Activity {
         dot.setBackground(dotBg);
 
         text.setText(label);
-        text.setTextColor(granted ? SAGE_MIST : WARM_SAND);
+        text.setTextColor(accent);
     }
 
     private boolean hasNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return true;
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true;
         return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 == PackageManager.PERMISSION_GRANTED;
     }
@@ -793,21 +1217,22 @@ public class MainActivity extends Activity {
         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFICATIONS);
     }
 
+    // ==================== UI PRIMITIVES ====================
+
     private LinearLayout makeCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(15), dp(16), dp(16));
-        card.setBackground(makeRect(CARD_GRAPHITE, dp(22), CARD_BORDER, dp(1)));
+        card.setBackground(makeRect(palette.card, dp(22), palette.border, dp(1)));
         return card;
     }
 
-    private TextView makeMicroHeader(String text) {
+    private TextView makeSectionHeader(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        tv.setLetterSpacing(0.12f);
-        tv.setTextColor(TEXT_SECONDARY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        tv.setTextColor(palette.textPrimary);
         return tv;
     }
 
@@ -816,7 +1241,7 @@ public class MainActivity extends Activity {
         tv.setText(text);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        tv.setTextColor(TEXT_PRIMARY);
+        tv.setTextColor(palette.textPrimary);
         return tv;
     }
 
@@ -824,9 +1249,9 @@ public class MainActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        tv.setTextColor(TEXT_PRIMARY);
+        tv.setTextColor(palette.textPrimary);
         tv.setPadding(dp(9), dp(3), dp(9), dp(3));
-        tv.setBackground(makeRect(0xFF232328, dp(999), CARD_BORDER, dp(1)));
+        tv.setBackground(makeRect(palette.elevated, dp(999), palette.border, dp(1)));
         return tv;
     }
 
@@ -846,20 +1271,76 @@ public class MainActivity extends Activity {
         return pill;
     }
 
-    private SeekBar makeCalmSeekBar(int max) {
+    private SeekBar makeStyledSeekBar(int max) {
         SeekBar sb = new SeekBar(this);
         sb.setMax(max);
-        sb.setProgressTintList(ColorStateList.valueOf(WARM_SAND));
-        sb.setThumbTintList(ColorStateList.valueOf(ALABASTER));
-        sb.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF28282E));
+        sb.setProgressTintList(ColorStateList.valueOf(palette.activePillBg));
+        sb.setThumbTintList(ColorStateList.valueOf(palette.textPrimary));
+        sb.setProgressBackgroundTintList(ColorStateList.valueOf(palette.trackBg));
         sb.setPadding(dp(2), dp(6), dp(2), dp(6));
         return sb;
+    }
+
+    private LinearLayout makeSwitchRow(String title, String subtitle, boolean checked,
+                                       Switch.OnCheckedChangeListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = dp(12);
+        row.setLayoutParams(lp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(makeRowTitle(title));
+        TextView sub = new TextView(this);
+        sub.setText(subtitle);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        sub.setTextColor(palette.textSecondary);
+        textCol.addView(sub);
+        row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setThumbTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{palette.activePillText, palette.textSecondary}
+        ));
+        sw.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{palette.activePillBg, palette.trackBg}
+        ));
+        sw.setOnCheckedChangeListener(listener);
+        row.addView(sw);
+        return row;
+    }
+
+    private LinearLayout makePermissionChip(View.OnClickListener listener) {
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(12), dp(11), dp(12), dp(11));
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setOnClickListener(listener);
+
+        View dot = new View(this);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dlp.setMarginEnd(dp(8));
+        chip.addView(dot, dlp);
+
+        TextView label = new TextView(this);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        label.setSingleLine(true);
+        chip.addView(label);
+        return chip;
     }
 
     private LinearLayout makeSegmentTrack(int topMarginDp) {
         LinearLayout track = new LinearLayout(this);
         track.setOrientation(LinearLayout.HORIZONTAL);
-        track.setBackground(makeRect(SEGMENT_TRACK, dp(999), CARD_BORDER, dp(1)));
+        track.setBackground(makeRect(palette.trackBg, dp(999), palette.border, dp(1)));
         track.setPadding(dp(3), dp(3), dp(3), dp(3));
         LinearLayout.LayoutParams lp = matchWrap();
         lp.topMargin = dp(topMarginDp);
@@ -880,15 +1361,16 @@ public class MainActivity extends Activity {
     }
 
     private void styleSegmentPill(TextView pill, boolean active) {
-        pill.setTextColor(active ? DARK_INK : TEXT_SECONDARY);
+        pill.setTextColor(active ? palette.activePillText : palette.textSecondary);
         pill.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
-        pill.setBackground(active ? makeRect(ALABASTER, dp(999), 0, 0) : null);
+        pill.setBackground(active ? makeRect(palette.activePillBg, dp(999), 0, 0) : null);
     }
 
     private RippleDrawable makeRipple(int fill, float radiusPx, int stroke, int strokeW) {
         GradientDrawable content = makeRect(fill, radiusPx, stroke, strokeW);
         GradientDrawable mask = makeRect(0xFFFFFFFF, radiusPx, 0, 0);
-        return new RippleDrawable(ColorStateList.valueOf(0x22FFFFFF), content, mask);
+        int rippleColor = palette.isDark ? 0x22FBECDC : 0x22342617;
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
     }
 
     private GradientDrawable makeRect(int fill, float radiusPx, int stroke, int strokeW) {
@@ -896,9 +1378,7 @@ public class MainActivity extends Activity {
         gd.setShape(GradientDrawable.RECTANGLE);
         gd.setColor(fill);
         gd.setCornerRadius(radiusPx);
-        if (strokeW > 0) {
-            gd.setStroke(strokeW, stroke);
-        }
+        if (strokeW > 0) gd.setStroke(strokeW, stroke);
         return gd;
     }
 
@@ -917,25 +1397,22 @@ public class MainActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP,
-                value,
-                getResources().getDisplayMetrics()
-        ));
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
     }
 
-    private static final class WarmDotBackdropView extends View {
+    private static final class EditorialDotBackdrop extends View {
         private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float spacingPx;
         private final float radiusPx;
 
-        WarmDotBackdropView(Context context) {
+        EditorialDotBackdrop(Context context, int dotColor) {
             super(context);
             dotPaint.setStyle(Paint.Style.FILL);
-            dotPaint.setColor(0xFF2B2A2E);
+            dotPaint.setColor(dotColor);
             spacingPx = TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_DIP, 18f, context.getResources().getDisplayMetrics());
             radiusPx = TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, 1.2f, context.getResources().getDisplayMetrics());
+                    TypedValue.COMPLEX_UNIT_DIP, 1.25f, context.getResources().getDisplayMetrics());
         }
 
         @Override

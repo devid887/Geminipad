@@ -16,8 +16,8 @@ android {
         applicationId 'com.floatsketch.app'
         minSdk 26
         targetSdk 36
-        versionCode 6
-        versionName '4.5.1'
+        versionCode 7
+        versionName '5.0'
     }
 
     signingConfigs {
@@ -53,4 +53,5 @@ android {
 
 dependencies {
     implementation 'androidx.core:core:1.13.1'
+    implementation 'com.google.mlkit:digital-ink-recognition:19.0.0'
 }

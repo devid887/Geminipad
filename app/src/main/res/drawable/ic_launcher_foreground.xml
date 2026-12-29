@@ -6,127 +6,74 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Subtle warm ambient ribbon halo inside 66dp safe zone -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M29,74C33,57 46,56 54,61C63,66 72,62 77,50"
-        android:strokeAlpha="0.22"
-        android:strokeLineCap="round"
-        android:strokeWidth="10">
-        <aapt:attr name="android:strokeColor">
+    <!-- Sleek minimalist S-curved parchment scroll ribbon at bottom (inside 66dp safe zone) -->
+    <path android:pathData="M28,74C34,67 45,67 54,71C63,75 73,74 80,67C74,77 62,80 51,76C42,72 34,74 28,79Z">
+        <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="77"
-                android:endY="50"
-                android:startX="29"
-                android:startY="74"
+                android:endX="80"
+                android:endY="67"
+                android:startX="28"
+                android:startY="79"
                 android:type="linear">
                 <item
-                    android:color="#FF84A98C"
+                    android:color="#FFB89674"
                     android:offset="0" />
                 <item
-                    android:color="#FFD4A373"
-                    android:offset="0.55" />
+                    android:color="#FFE4C7AB"
+                    android:offset="0.5" />
                 <item
-                    android:color="#FFEDE9E0"
+                    android:color="#FFFBECDC"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Calm sweeping matte ribbon (Sage -> Sand -> Warm Alabaster) -->
-    <path android:pathData="M28,74C32,54 47,52 57,58C64,62 71,59 76,49C74,64 63,71 51,66C42,62 35,66 31,76Z">
+    <!-- Geometric architectural diagonal feather-quill vane -->
+    <path android:pathData="M41,62C41,49 48,37 60,29C65,26 71,24 76,24C75,32 72,41 66,48C60,55 51,60 41,62Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:endX="76"
-                android:endY="49"
-                android:startX="28"
-                android:startY="76"
-                android:type="linear">
-                <item
-                    android:color="#FF6B8F71"
-                    android:offset="0" />
-                <item
-                    android:color="#FFD4A373"
-                    android:offset="0.55" />
-                <item
-                    android:color="#FFEDE9E0"
-                    android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Minimal geometric stylus nib body (Warm Alabaster / Bone) -->
-    <path android:pathData="M43,58L49,40L67,24C69.8,21.5 74.1,21.6 76.7,24.2C79.3,26.8 79.4,31.1 76.9,33.9L61,52Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="77"
                 android:endY="24"
-                android:startX="43"
-                android:startY="58"
+                android:startX="41"
+                android:startY="62"
                 android:type="linear">
                 <item
-                    android:color="#FFF5F1E8"
+                    android:color="#FFE4C7AB"
                     android:offset="0" />
                 <item
-                    android:color="#FFE8E3D9"
-                    android:offset="0.55" />
+                    android:color="#FFF3DEC8"
+                    android:offset="0.52" />
                 <item
-                    android:color="#FFD6CFC2"
+                    android:color="#FFFBECDC"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Soft graphite shadow facet for geometric bevel -->
-    <path
-        android:fillColor="#3318181B"
-        android:pathData="M43,58L61,52L76.9,33.9L70.5,27.5Z" />
-
-    <!-- Sharp nib tip cone in Warm Sand / Sage -->
-    <path android:pathData="M40.5,60.5L45.8,47.5L53.5,55.2Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="53"
-                android:endY="55"
-                android:startX="40"
-                android:startY="60"
-                android:type="linear">
-                <item
-                    android:color="#FFD4A373"
-                    android:offset="0" />
-                <item
-                    android:color="#FF84A98C"
-                    android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Precision nib slit -->
+    <!-- Clean negative-space central quill spine split -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M46.5,54.5L57.5,43.5"
+        android:pathData="M39,65L71,29"
         android:strokeLineCap="round"
-        android:strokeColor="#FF18181B"
-        android:strokeWidth="1.9" />
-
-    <!-- Breather hole -->
-    <path
-        android:fillColor="#FFD4A373"
-        android:pathData="M58.5,41A2.1,2.1 0 1,1 58.49,41Z" />
-
-    <!-- Minimal collar band -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M62,31L71,40"
-        android:strokeLineCap="round"
-        android:strokeColor="#FF84A98C"
+        android:strokeColor="#FF342617"
         android:strokeWidth="2.4" />
 
-    <!-- Calm warm tip dot -->
+    <!-- Architectural negative-space feather vein cuts -->
     <path
-        android:fillColor="#55D4A373"
-        android:pathData="M39.5,61.5A4.6,4.6 0 1,1 39.49,61.5Z" />
+        android:fillColor="#00000000"
+        android:pathData="M56,37L67,36"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF342617"
+        android:strokeWidth="2.0" />
     <path
-        android:fillColor="#FFF5F1E8"
-        android:pathData="M39.5,61.5A2.1,2.1 0 1,1 39.49,61.5Z" />
+        android:fillColor="#00000000"
+        android:pathData="M49,47L61,46"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF342617"
+        android:strokeWidth="2.0" />
+
+    <!-- Sharp hovering quill nib point -->
+    <path
+        android:fillColor="#FFFBECDC"
+        android:pathData="M37.5,66.5L40.6,58.6L45.4,63.4Z" />
 </vector>

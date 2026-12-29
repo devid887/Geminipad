@@ -5,8 +5,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * SharedPreferences-backed configuration for FloatSketch v4.0 Calm Matte Studio.
+ * SharedPreferences-backed configuration for FloatSketch v5.0.
  */
 public final class BubblePrefs {
 
@@ -19,32 +22,58 @@ public final class BubblePrefs {
 
     public static final int MIN_ALPHA = 25;
     public static final int MAX_ALPHA = 100;
-    public static final int DEFAULT_ALPHA = 85;
+    public static final int DEFAULT_ALPHA = 90;
+
+    public static final float MIN_WRIST_REST_FRACTION = 0.15f;
+    public static final float MAX_WRIST_REST_FRACTION = 0.50f;
+    public static final float DEFAULT_WRIST_REST_FRACTION = 0.24f;
 
     public static final boolean DEFAULT_AUTO_DIM = true;
-    public static final String DEFAULT_COLOR_HEX = "#5B7C99";
+    public static final String DEFAULT_COLOR_HEX = "#342617";
 
     public static final String[] COLOR_HEX_PRESETS = new String[] {
-            "#18181B",   // Obsidian
-            "#E8E3D9",   // Warm Bone
-            "#6B8F71",   // Sage
-            "#C69C6D",   // Sand
-            "#B85D53",   // Terracotta
-            "#5B7C99",   // Slate Blue
-            "#8B6F9C",   // Dusty Plum
-            "#99EAE6DF"  // Frosted Mist
+            "#342617",   // Espresso
+            "#765A40",   // Khaki Bronze
+            "#E4C7AB",   // Champagne
+            "#FBECDC",   // Cream
+            "#5C6B57",   // Sage Olive
+            "#4A6174",   // Slate
+            "#7C4D46",   // Terracotta
+            "#99E4C7AB"  // Frosted Parchment
     };
 
     public static final String[] COLOR_NAMES = new String[] {
-            "Obsidian",
-            "Warm Bone",
-            "Sage",
-            "Sand",
+            "Espresso",
+            "Khaki Bronze",
+            "Champagne",
+            "Cream",
+            "Sage Olive",
+            "Slate",
             "Terracotta",
-            "Slate Blue",
-            "Dusty Plum",
-            "Frosted Mist"
+            "Frosted"
     };
+
+    public enum AppTheme {
+        PARCHMENT_LIGHT("Parchment"),
+        ESPRESSO_DARK("Espresso");
+
+        public final String label;
+
+        AppTheme(String label) {
+            this.label = label;
+        }
+
+        public static AppTheme fromName(String name) {
+            if (name != null) {
+                for (AppTheme t : values()) {
+                    if (t.name().equalsIgnoreCase(name)) {
+                        return t;
+                    }
+                }
+            }
+            return PARCHMENT_LIGHT;
+        }
+    }
 
     public enum Style {
         CIRCLE("Circle"),
@@ -71,9 +100,9 @@ public final class BubblePrefs {
     }
 
     public enum BoardMode {
-        LIVE("Live", 0x00000000, 0x38EDE9E0, false),
-        WARM_PAPER("Warm Paper", 0xFFF5F1E8, 0xFFD2CABB, true),
-        MATTE_SLATE("Matte Slate", 0xFF141417, 0xFF2B2B33, false),
+        LIVE("Live", 0x00000000, 0x38FBECDC, false),
+        WARM_PAPER("Parchment", 0xFFFBECDC, 0xFFD9BE9E, true),
+        MATTE_SLATE("Espresso", 0xFF1E160D, 0xFF423121, false),
         CHALKBOARD("Chalkboard", 0xFF1A3027, 0xFF2E4D40, false),
         BLUEPRINT("Blueprint", 0xFF10243E, 0xFF27476E, false),
         PURE_WHITE("Pure White", 0xFFFFFFFF, 0xFFD4D4D8, true);
@@ -135,10 +164,7 @@ public final class BubblePrefs {
         }
     }
 
-    public static final float MIN_WRIST_REST_FRACTION = 0.15f;
-    public static final float MAX_WRIST_REST_FRACTION = 0.50f;
-    public static final float DEFAULT_WRIST_REST_FRACTION = 0.24f;
-
+    private static final String KEY_APP_THEME = "appTheme";
     private static final String KEY_STYLE = "style";
     private static final String KEY_COLOR_HEX = "colorHex";
     private static final String KEY_SIZE_DP = "sizeDp";
@@ -150,12 +176,29 @@ public final class BubblePrefs {
     private static final String KEY_PALM_GUARD = "palmGuard";
     private static final String KEY_WRIST_REST_ENABLED = "wristRestEnabled";
     private static final String KEY_WRIST_REST_FRACTION = "wristRestFraction";
+    private static final String KEY_OFFLINE_MODE = "offlineMode";
+    private static final String KEY_CUSTOM_SWATCHES = "customSwatches";
+    private static final String KEY_PEN_ENGINE = "penEngine";
+    private static final String KEY_HIGHLIGHTER_ENGINE = "highlighterEngine";
+    private static final int MAX_CUSTOM_SWATCHES = 10;
 
     private final SharedPreferences prefs;
 
     public BubblePrefs(Context context) {
         this.prefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public AppTheme getAppTheme() {
+        return AppTheme.fromName(prefs.getString(KEY_APP_THEME, AppTheme.PARCHMENT_LIGHT.name()));
+    }
+
+    public void setAppTheme(AppTheme theme) {
+        prefs.edit().putString(KEY_APP_THEME, (theme != null ? theme : AppTheme.PARCHMENT_LIGHT).name()).apply();
+    }
+
+    public ThemePalette getPalette() {
+        return ThemePalette.forTheme(getAppTheme());
     }
 
     public Style getStyle() {
@@ -254,6 +297,75 @@ public final class BubblePrefs {
     public void setWristRestFraction(float fraction) {
         float clamped = Math.max(MIN_WRIST_REST_FRACTION, Math.min(MAX_WRIST_REST_FRACTION, fraction));
         prefs.edit().putFloat(KEY_WRIST_REST_FRACTION, clamped).apply();
+    }
+
+    public boolean isOfflineMode() {
+        return prefs.getBoolean(KEY_OFFLINE_MODE, false);
+    }
+
+    public void setOfflineMode(boolean offline) {
+        prefs.edit().putBoolean(KEY_OFFLINE_MODE, offline).apply();
+    }
+
+    public String getPenEngineName() {
+        return prefs.getString(KEY_PEN_ENGINE, "BALLPOINT");
+    }
+
+    public void setPenEngineName(String name) {
+        prefs.edit().putString(KEY_PEN_ENGINE, name != null ? name : "BALLPOINT").apply();
+    }
+
+    public String getHighlighterEngineName() {
+        return prefs.getString(KEY_HIGHLIGHTER_ENGINE, "CHISEL");
+    }
+
+    public void setHighlighterEngineName(String name) {
+        prefs.edit().putString(KEY_HIGHLIGHTER_ENGINE, name != null ? name : "CHISEL").apply();
+    }
+
+    public List<Integer> getCustomSwatches() {
+        List<Integer> list = new ArrayList<>();
+        String raw = prefs.getString(KEY_CUSTOM_SWATCHES, "");
+        if (raw == null || raw.isEmpty()) {
+            return list;
+        }
+        for (String token : raw.split(",")) {
+            String trimmed = token.trim();
+            if (!trimmed.isEmpty()) {
+                try {
+                    list.add(Color.parseColor(trimmed));
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+        }
+        return list;
+    }
+
+    public void addCustomSwatch(int argbColor) {
+        List<Integer> list = getCustomSwatches();
+        list.remove(Integer.valueOf(argbColor));
+        list.add(0, argbColor);
+        while (list.size() > MAX_CUSTOM_SWATCHES) {
+            list.remove(list.size() - 1);
+        }
+        saveCustomSwatches(list);
+    }
+
+    public void removeCustomSwatchAt(int index) {
+        List<Integer> list = getCustomSwatches();
+        if (index >= 0 && index < list.size()) {
+            list.remove(index);
+            saveCustomSwatches(list);
+        }
+    }
+
+    private void saveCustomSwatches(List<Integer> list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(String.format("#%08X", list.get(i)));
+        }
+        prefs.edit().putString(KEY_CUSTOM_SWATCHES, sb.toString()).apply();
     }
 
     public String getColorDisplayName() {

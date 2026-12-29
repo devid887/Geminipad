@@ -18,8 +18,8 @@ import android.view.View;
  */
 public class BubbleView extends View {
 
-    private static final int TIP_DOT_ON_DARK = 0xFFD4A373;  // Warm Sand
-    private static final int TIP_DOT_ON_LIGHT = 0xFF6B8F71; // Sage
+    private static final int TIP_DOT_ON_DARK = ThemePalette.CHAMPAGNE;
+    private static final int TIP_DOT_ON_LIGHT = ThemePalette.KHAKI;
 
     private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);

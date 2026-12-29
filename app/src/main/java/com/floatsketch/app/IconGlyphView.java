@@ -11,9 +11,8 @@ import android.view.View;
 import android.view.animation.OvershootInterpolator;
 
 /**
- * Pure Canvas minimalist vector icon button styled for FloatSketch v4's
- * calm matte charcoal dock (Warm Alabaster active pill, crisp 1.9dp rounded strokes,
- * spring press feedback).
+ * Pure Canvas minimalist vector icon button styled for FloatSketch v5
+ * Parchment & Espresso editorial studio.
  */
 public class IconGlyphView extends View {
 
@@ -41,17 +40,30 @@ public class IconGlyphView extends View {
         PLUS,
         HAND,
         TEXT,
-        SAVE
+        SAVE,
+        WRITE_TEXT,
+        PDF,
+        NOTEBOOK,
+        CHEVRON_LEFT,
+        CHEVRON_RIGHT,
+        EXPORT_PDF,
+        BOOK_READ,
+        PALETTE,
+        SUN_MOON,
+        LIBRARY,
+        STUDIO
     }
 
-    public static final int ACCENT_ALABASTER = 0xFFEDE9E0;
-    public static final int ACCENT_DARK_TEXT = 0xFF121214;
-    public static final int ACCENT_TERRACOTTA = 0xFFC86D61;
+    public static final int ACCENT_CHAMPAGNE = ThemePalette.CHAMPAGNE;
+    public static final int ACCENT_ESPRESSO = ThemePalette.ESPRESSO;
+    public static final int ACCENT_CREAM = ThemePalette.CREAM;
+    public static final int ACCENT_TERRACOTTA = 0xFF8C3B2B;
 
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final Path path = new Path();
     private final OvershootInterpolator springInterpolator = new OvershootInterpolator(1.5f);
@@ -59,9 +71,9 @@ public class IconGlyphView extends View {
     private Glyph glyph;
     private boolean active = false;
     private boolean primaryPill = false;
-    private int accentColor = ACCENT_ALABASTER;
-    private int idleIconColor = 0xFFD9D6CE;
-    private int activeIconColor = ACCENT_DARK_TEXT;
+    private int accentColor = ACCENT_CHAMPAGNE;
+    private int idleIconColor = ACCENT_CREAM;
+    private int activeIconColor = ACCENT_ESPRESSO;
     private int sizeDp = 36;
     private float pillCornerDp = 12f;
 
@@ -77,6 +89,9 @@ public class IconGlyphView extends View {
         strokePaint.setStrokeJoin(Paint.Join.ROUND);
 
         fillPaint.setStyle(Paint.Style.FILL);
+
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setFakeBoldText(true);
 
         setClickable(true);
         setFocusable(true);
@@ -180,8 +195,8 @@ public class IconGlyphView extends View {
             bgPaint.setColor(accentColor);
             canvas.drawRoundRect(rect, radius, radius, bgPaint);
 
-            rimPaint.setColor(0x33FFFFFF);
-            rimPaint.setStrokeWidth(dp(0.8f));
+            rimPaint.setColor(0x33765A40);
+            rimPaint.setStrokeWidth(dp(0.9f));
             canvas.drawRoundRect(rect, radius, radius, rimPaint);
         }
 
@@ -191,84 +206,64 @@ public class IconGlyphView extends View {
 
         int iconColor = filled ? activeIconColor : idleIconColor;
         strokePaint.setColor(iconColor);
-        strokePaint.setStrokeWidth(dp(1.85f));
+        strokePaint.setStrokeWidth(dp(1.8f));
         fillPaint.setColor(iconColor);
+        textPaint.setColor(iconColor);
 
         switch (glyph) {
-            case PEN:
-                drawPen(canvas, cx, cy, u);
-                break;
-            case HIGHLIGHTER:
-                drawHighlighter(canvas, cx, cy, u);
-                break;
-            case ARROW:
-                drawArrow(canvas, cx, cy, u);
-                break;
-            case LINE:
-                canvas.drawLine(cx - u * 0.82f, cy + u * 0.78f, cx + u * 0.82f, cy - u * 0.78f, strokePaint);
-                break;
-            case CIRCLE:
-                canvas.drawCircle(cx, cy, u * 0.76f, strokePaint);
-                break;
+            case PEN: drawPen(canvas, cx, cy, u); break;
+            case HIGHLIGHTER: drawHighlighter(canvas, cx, cy, u); break;
+            case ARROW: drawArrow(canvas, cx, cy, u); break;
+            case LINE: canvas.drawLine(cx - u * 0.82f, cy + u * 0.78f, cx + u * 0.82f, cy - u * 0.78f, strokePaint); break;
+            case CIRCLE: canvas.drawCircle(cx, cy, u * 0.76f, strokePaint); break;
             case RECT:
                 rect.set(cx - u * 0.76f, cy - u * 0.62f, cx + u * 0.76f, cy + u * 0.62f);
                 canvas.drawRoundRect(rect, dp(2.2f), dp(2.2f), strokePaint);
                 break;
-            case ERASER:
-                drawEraser(canvas, cx, cy, u);
-                break;
-            case UNDO:
-                drawUndo(canvas, cx, cy, u);
-                break;
-            case REDO:
-                drawRedo(canvas, cx, cy, u);
-                break;
-            case TRASH:
-                drawTrash(canvas, cx, cy, u);
-                break;
-            case COPY:
-                drawCopy(canvas, cx, cy, u);
-                break;
-            case SHARE:
-                drawShare(canvas, cx, cy, u);
-                break;
-            case HIDE:
-                drawHide(canvas, cx, cy, u);
-                break;
-            case POWER:
-                drawPower(canvas, cx, cy, u);
-                break;
-            case GRID:
-                drawGrid(canvas, cx, cy, u);
-                break;
-            case BOARDS:
-                drawBoards(canvas, cx, cy, u);
-                break;
-            case MOVE:
-                drawMove(canvas, cx, cy, u);
-                break;
-            case SHAPES:
-                drawShapes(canvas, cx, cy, u);
-                break;
-            case EYE:
-                drawEye(canvas, cx, cy, u);
-                break;
-            case MINUS:
-                canvas.drawLine(cx - u * 0.68f, cy, cx + u * 0.68f, cy, strokePaint);
-                break;
+            case ERASER: drawEraser(canvas, cx, cy, u); break;
+            case UNDO: drawUndo(canvas, cx, cy, u); break;
+            case REDO: drawRedo(canvas, cx, cy, u); break;
+            case TRASH: drawTrash(canvas, cx, cy, u); break;
+            case COPY: drawCopy(canvas, cx, cy, u); break;
+            case SHARE: drawShare(canvas, cx, cy, u); break;
+            case HIDE: drawHide(canvas, cx, cy, u); break;
+            case POWER: drawPower(canvas, cx, cy, u); break;
+            case GRID: drawGrid(canvas, cx, cy, u); break;
+            case BOARDS: drawBoards(canvas, cx, cy, u); break;
+            case MOVE: drawMove(canvas, cx, cy, u); break;
+            case SHAPES: drawShapes(canvas, cx, cy, u); break;
+            case EYE: drawEye(canvas, cx, cy, u); break;
+            case MINUS: canvas.drawLine(cx - u * 0.68f, cy, cx + u * 0.68f, cy, strokePaint); break;
             case PLUS:
                 canvas.drawLine(cx - u * 0.68f, cy, cx + u * 0.68f, cy, strokePaint);
                 canvas.drawLine(cx, cy - u * 0.68f, cx, cy + u * 0.68f, strokePaint);
                 break;
-            case HAND:
-                drawHand(canvas, cx, cy, u);
+            case HAND: drawHand(canvas, cx, cy, u); break;
+            case TEXT: drawText(canvas, cx, cy, u); break;
+            case SAVE: drawSave(canvas, cx, cy, u); break;
+            case WRITE_TEXT: drawWriteText(canvas, cx, cy, u); break;
+            case PDF: drawDoc(canvas, cx, cy, u, "P"); break;
+            case NOTEBOOK: drawNotebook(canvas, cx, cy, u); break;
+            case CHEVRON_LEFT:
+                path.reset();
+                path.moveTo(cx + u * 0.28f, cy - u * 0.62f);
+                path.lineTo(cx - u * 0.34f, cy);
+                path.lineTo(cx + u * 0.28f, cy + u * 0.62f);
+                canvas.drawPath(path, strokePaint);
                 break;
-            case TEXT:
-                drawText(canvas, cx, cy, u);
+            case CHEVRON_RIGHT:
+                path.reset();
+                path.moveTo(cx - u * 0.28f, cy - u * 0.62f);
+                path.lineTo(cx + u * 0.34f, cy);
+                path.lineTo(cx - u * 0.28f, cy + u * 0.62f);
+                canvas.drawPath(path, strokePaint);
                 break;
-            case SAVE:
-                drawSave(canvas, cx, cy, u);
-                break;
+            case EXPORT_PDF: drawExportPdf(canvas, cx, cy, u); break;
+            case BOOK_READ: drawBookRead(canvas, cx, cy, u); break;
+            case PALETTE: drawPalette(canvas, cx, cy, u); break;
+            case SUN_MOON: drawSunMoon(canvas, cx, cy, u); break;
+            case LIBRARY: drawLibrary(canvas, cx, cy, u); break;
+            case STUDIO: drawStudio(canvas, cx, cy, u); break;
         }
     }
 
@@ -285,7 +280,6 @@ public class IconGlyphView extends View {
     }
 
     private void drawHighlighter(Canvas canvas, float cx, float cy, float u) {
-        // Broad chisel marker angled with subtle highlight swipe
         path.reset();
         path.moveTo(cx - u * 0.36f, cy + u * 0.14f);
         path.lineTo(cx + u * 0.36f, cy - u * 0.72f);
@@ -294,7 +288,6 @@ public class IconGlyphView extends View {
         path.close();
         canvas.drawPath(path, strokePaint);
 
-        // Chisel bevel tip
         path.reset();
         path.moveTo(cx - u * 0.36f, cy + u * 0.14f);
         path.lineTo(cx - u * 0.72f, cy + u * 0.54f);
@@ -302,7 +295,6 @@ public class IconGlyphView extends View {
         path.lineTo(cx + u * 0.10f, cy + u * 0.56f);
         canvas.drawPath(path, strokePaint);
 
-        // Underline highlighter stroke
         strokePaint.setAlpha(150);
         canvas.drawLine(cx - u * 0.78f, cy + u * 0.84f, cx + u * 0.68f, cy + u * 0.84f, strokePaint);
         strokePaint.setAlpha(255);
@@ -424,7 +416,6 @@ public class IconGlyphView extends View {
     }
 
     private void drawBoards(Canvas canvas, float cx, float cy, float u) {
-        // Layered rounded boards icon
         rect.set(cx - u * 0.78f, cy - u * 0.64f, cx + u * 0.42f, cy + u * 0.42f);
         canvas.drawRoundRect(rect, dp(2.0f), dp(2.0f), strokePaint);
         path.reset();
@@ -440,7 +431,6 @@ public class IconGlyphView extends View {
         path.lineTo(cx, cy - u * 0.72f);
         path.lineTo(cx + u * 0.42f, cy - u * 0.28f);
         canvas.drawPath(path, strokePaint);
-
         path.reset();
         path.moveTo(cx - u * 0.42f, cy + u * 0.28f);
         path.lineTo(cx, cy + u * 0.72f);
@@ -464,7 +454,6 @@ public class IconGlyphView extends View {
     }
 
     private void drawHand(Canvas canvas, float cx, float cy, float u) {
-        // Minimal open palm silhouette for one-finger panning
         path.reset();
         path.moveTo(cx - u * 0.56f, cy + u * 0.20f);
         path.lineTo(cx - u * 0.78f, cy - u * 0.14f);
@@ -482,7 +471,6 @@ public class IconGlyphView extends View {
     }
 
     private void drawText(Canvas canvas, float cx, float cy, float u) {
-        // Clean editorial capital T
         canvas.drawLine(cx - u * 0.68f, cy - u * 0.64f, cx + u * 0.68f, cy - u * 0.64f, strokePaint);
         canvas.drawLine(cx - u * 0.68f, cy - u * 0.64f, cx - u * 0.68f, cy - u * 0.42f, strokePaint);
         canvas.drawLine(cx + u * 0.68f, cy - u * 0.64f, cx + u * 0.68f, cy - u * 0.42f, strokePaint);
@@ -491,7 +479,6 @@ public class IconGlyphView extends View {
     }
 
     private void drawSave(Canvas canvas, float cx, float cy, float u) {
-        // Minimal download-to-tray icon for Save to Gallery
         canvas.drawLine(cx, cy - u * 0.76f, cx, cy + u * 0.22f, strokePaint);
         path.reset();
         path.moveTo(cx - u * 0.42f, cy - u * 0.18f);
@@ -504,6 +491,96 @@ public class IconGlyphView extends View {
         path.lineTo(cx + u * 0.74f, cy + u * 0.74f);
         path.lineTo(cx + u * 0.74f, cy + u * 0.24f);
         canvas.drawPath(path, strokePaint);
+    }
+
+    private void drawWriteText(Canvas canvas, float cx, float cy, float u) {
+        // Stylized A + tiny diagonal nib for Handwriting -> Text
+        textPaint.setTextSize(u * 1.45f);
+        textPaint.setTypeface(android.graphics.Typeface.SERIF);
+        canvas.drawText("A", cx - u * 0.34f, cy + u * 0.56f, textPaint);
+        path.reset();
+        path.moveTo(cx + u * 0.30f, cy + u * 0.08f);
+        path.lineTo(cx + u * 0.76f, cy - u * 0.56f);
+        canvas.drawPath(path, strokePaint);
+        canvas.drawCircle(cx + u * 0.22f, cy + u * 0.22f, dp(1.1f), fillPaint);
+    }
+
+    private void drawDoc(Canvas canvas, float cx, float cy, float u, String letter) {
+        path.reset();
+        path.moveTo(cx - u * 0.58f, cy - u * 0.78f);
+        path.lineTo(cx + u * 0.22f, cy - u * 0.78f);
+        path.lineTo(cx + u * 0.62f, cy - u * 0.38f);
+        path.lineTo(cx + u * 0.62f, cy + u * 0.78f);
+        path.lineTo(cx - u * 0.58f, cy + u * 0.78f);
+        path.close();
+        canvas.drawPath(path, strokePaint);
+        textPaint.setTextSize(u * 0.85f);
+        textPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        canvas.drawText(letter, cx + u * 0.02f, cy + u * 0.42f, textPaint);
+    }
+
+    private void drawNotebook(Canvas canvas, float cx, float cy, float u) {
+        rect.set(cx - u * 0.60f, cy - u * 0.76f, cx + u * 0.68f, cy + u * 0.76f);
+        canvas.drawRoundRect(rect, dp(2.0f), dp(2.0f), strokePaint);
+        canvas.drawLine(cx - u * 0.28f, cy - u * 0.76f, cx - u * 0.28f, cy + u * 0.76f, strokePaint);
+        canvas.drawLine(cx - u * 0.04f, cy - u * 0.22f, cx + u * 0.42f, cy - u * 0.22f, strokePaint);
+        canvas.drawLine(cx - u * 0.04f, cy + u * 0.16f, cx + u * 0.34f, cy + u * 0.16f, strokePaint);
+    }
+
+    private void drawExportPdf(Canvas canvas, float cx, float cy, float u) {
+        rect.set(cx - u * 0.68f, cy - u * 0.70f, cx + u * 0.28f, cy + u * 0.74f);
+        canvas.drawRoundRect(rect, dp(2.0f), dp(2.0f), strokePaint);
+        canvas.drawLine(cx + u * 0.06f, cy, cx + u * 0.78f, cy, strokePaint);
+        path.reset();
+        path.moveTo(cx + u * 0.48f, cy - u * 0.32f);
+        path.lineTo(cx + u * 0.82f, cy);
+        path.lineTo(cx + u * 0.48f, cy + u * 0.32f);
+        canvas.drawPath(path, strokePaint);
+    }
+
+    private void drawBookRead(Canvas canvas, float cx, float cy, float u) {
+        path.reset();
+        path.moveTo(cx, cy - u * 0.48f);
+        path.quadTo(cx - u * 0.44f, cy - u * 0.74f, cx - u * 0.84f, cy - u * 0.52f);
+        path.lineTo(cx - u * 0.84f, cy + u * 0.54f);
+        path.quadTo(cx - u * 0.44f, cy + u * 0.34f, cx, cy + u * 0.62f);
+        path.quadTo(cx + u * 0.44f, cy + u * 0.34f, cx + u * 0.84f, cy + u * 0.54f);
+        path.lineTo(cx + u * 0.84f, cy - u * 0.52f);
+        path.quadTo(cx + u * 0.44f, cy - u * 0.74f, cx, cy - u * 0.48f);
+        canvas.drawPath(path, strokePaint);
+        canvas.drawLine(cx, cy - u * 0.48f, cx, cy + u * 0.62f, strokePaint);
+    }
+
+    private void drawPalette(Canvas canvas, float cx, float cy, float u) {
+        canvas.drawCircle(cx, cy, u * 0.78f, strokePaint);
+        canvas.drawCircle(cx - u * 0.28f, cy - u * 0.22f, u * 0.14f, fillPaint);
+        canvas.drawCircle(cx + u * 0.22f, cy - u * 0.30f, u * 0.14f, fillPaint);
+        canvas.drawCircle(cx - u * 0.26f, cy + u * 0.28f, u * 0.14f, fillPaint);
+    }
+
+    private void drawSunMoon(Canvas canvas, float cx, float cy, float u) {
+        canvas.drawCircle(cx, cy, u * 0.58f, strokePaint);
+        path.reset();
+        path.addArc(cx - u * 0.58f, cy - u * 0.58f, cx + u * 0.58f, cy + u * 0.58f, -90f, 180f);
+        path.close();
+        canvas.drawPath(path, fillPaint);
+    }
+
+    private void drawLibrary(Canvas canvas, float cx, float cy, float u) {
+        canvas.drawLine(cx - u * 0.66f, cy - u * 0.66f, cx - u * 0.66f, cy + u * 0.68f, strokePaint);
+        canvas.drawLine(cx - u * 0.18f, cy - u * 0.66f, cx - u * 0.18f, cy + u * 0.68f, strokePaint);
+        canvas.drawLine(cx + u * 0.24f, cy - u * 0.58f, cx + u * 0.68f, cy + u * 0.68f, strokePaint);
+        canvas.drawLine(cx - u * 0.84f, cy + u * 0.72f, cx + u * 0.84f, cy + u * 0.72f, strokePaint);
+    }
+
+    private void drawStudio(Canvas canvas, float cx, float cy, float u) {
+        // Minimal quill feather icon for Studio tab
+        path.reset();
+        path.moveTo(cx - u * 0.62f, cy + u * 0.68f);
+        path.quadTo(cx - u * 0.56f, cy - u * 0.26f, cx + u * 0.64f, cy - u * 0.72f);
+        path.quadTo(cx + u * 0.54f, cy + u * 0.22f, cx - u * 0.34f, cy + u * 0.44f);
+        canvas.drawPath(path, strokePaint);
+        canvas.drawLine(cx - u * 0.72f, cy + u * 0.76f, cx + u * 0.44f, cy - u * 0.46f, strokePaint);
     }
 
     private float dp(float value) {

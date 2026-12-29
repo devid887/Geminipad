@@ -23,6 +23,12 @@ import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 
+import com.google.mlkit.vision.digitalink.recognition.Ink;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -32,10 +38,16 @@ import java.util.Deque;
 import java.util.List;
 
 /**
- * Custom Canvas infinite workspace with explicit touch state machine
- * (TOUCH_IDLE / TOUCH_DRAW / TOUCH_PAN_ZOOM), direct screen-to-world math,
- * screen-space saveLayer rendering, historical point smoothing, zero-false-positive
- * stylus priority + OS palm rollback (FLAG_CANCELED), and conservative Hold-to-Snap.
+ * Unified editorial Canvas workspace powering the floating overlay, multi-page
+ * notebooks, and PDF reader/annotator:
+ * - Explicit touch state machine (TOUCH_IDLE / TOUCH_DRAW / TOUCH_PAN_ZOOM)
+ * - Direct coordinate math + screen-space saveLayer first + historical points
+ * - Zero-false-positive active stylus priority + API 33+ OS FLAG_CANCELED rollback
+ * - 4 Pen engines: BALLPOINT, FOUNTAIN (velocity-sensitive), PENCIL, MONO_TECH
+ * - 3 Highlighter engines: CHISEL, SOFT_ROUND, STRAIGHT_UNDERLINE
+ * - Arbitrary ARGB color (driven by ColorStudioView), timed ink points for ML Kit
+ * - JSON serialization for notebooks & per-page PDF annotations
+ * - Optional underlay PDF page bitmap locked 1:1 to zoom/pan
  */
 public class SketchView extends View {
 
@@ -49,6 +61,49 @@ public class SketchView extends View {
         TEXT,
         HAND,
         ERASER
+    }
+
+    public enum PenEngine {
+        BALLPOINT("Ballpoint"),
+        FOUNTAIN("Fountain"),
+        PENCIL("Pencil"),
+        MONO_TECH("Mono Tech");
+
+        public final String label;
+
+        PenEngine(String label) {
+            this.label = label;
+        }
+
+        public static PenEngine fromName(String name) {
+            if (name != null) {
+                for (PenEngine e : values()) {
+                    if (e.name().equalsIgnoreCase(name)) return e;
+                }
+            }
+            return BALLPOINT;
+        }
+    }
+
+    public enum HighlighterEngine {
+        CHISEL("Chisel"),
+        SOFT_ROUND("Round"),
+        STRAIGHT_UNDERLINE("Underline");
+
+        public final String label;
+
+        HighlighterEngine(String label) {
+            this.label = label;
+        }
+
+        public static HighlighterEngine fromName(String name) {
+            if (name != null) {
+                for (HighlighterEngine e : values()) {
+                    if (e.name().equalsIgnoreCase(name)) return e;
+                }
+            }
+            return CHISEL;
+        }
     }
 
     public interface OnHistoryChangeListener {
@@ -69,20 +124,8 @@ public class SketchView extends View {
     private static final float EXPORT_PADDING_DP = 48f;
     private static final int MAX_EXPORT_SIDE_PX = 2400;
 
-    public static final int[] INK_COLORS = new int[] {
-            0xFFF2EFE9, // Chalk Bone
-            0xFF18181B, // Ink Charcoal
-            0xFF7EB087, // Sage
-            0xFF5BC0EB, // Sky Cyan
-            0xFFE9B872, // Warm Amber
-            0xFFE06D61, // Coral
-            0xFFA78BFA, // Soft Violet
-            0xFF6096BA, // Steel Blue
-            0xFFFDE047, // Highlighter Lemon
-            0xFFE5989B  // Dusty Rose
-    };
-
-    public static final int HIGHLIGHTER_ALPHA = 95;
+    public static final int DEFAULT_HIGHLIGHTER_ALPHA = 95;
+    public static final int PENCIL_ALPHA = 185;
     public static final float[] THICKNESS_VALUES = new float[] { 3f, 6f, 10f, 16f };
     public static final String[] THICKNESS_LABELS = new String[] { "XS", "S", "M", "L" };
     private static final float[] TEXT_SIZE_SP = new float[] { 16f, 22f, 30f, 40f };
@@ -102,11 +145,26 @@ public class SketchView extends View {
     private static final float HOLD_MOVE_TOLERANCE_DP = 6f;
     private static final float HOLD_MIN_STROKE_DP = 80f;
 
+    private static final class TimedPoint {
+        final float x;
+        final float y;
+        final long t;
+
+        TimedPoint(float x, float y, long t) {
+            this.x = x;
+            this.y = y;
+            this.t = t;
+        }
+    }
+
     private static final class Stroke {
         final Tool tool;
+        final PenEngine penEngine;
+        final HighlighterEngine highlighterEngine;
         final int color;
         final float strokeWidth;
         final Path path;
+        final List<TimedPoint> points;
         final float startX;
         final float startY;
         final float endX;
@@ -114,13 +172,17 @@ public class SketchView extends View {
         final boolean isDot;
         final String text;
 
-        Stroke(Tool tool, int color, float strokeWidth, Path path,
+        Stroke(Tool tool, PenEngine penEngine, HighlighterEngine highlighterEngine,
+               int color, float strokeWidth, Path path, List<TimedPoint> points,
                float startX, float startY, float endX, float endY,
                boolean isDot, String text) {
             this.tool = tool;
+            this.penEngine = (penEngine != null) ? penEngine : PenEngine.BALLPOINT;
+            this.highlighterEngine = (highlighterEngine != null) ? highlighterEngine : HighlighterEngine.CHISEL;
             this.color = color;
             this.strokeWidth = strokeWidth;
             this.path = path;
+            this.points = points;
             this.startX = startX;
             this.startY = startY;
             this.endX = endX;
@@ -139,6 +201,8 @@ public class SketchView extends View {
     private final Paint eraserPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint patternPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    private final Paint pageShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final PorterDuffXfermode clearXfermode = new PorterDuffXfermode(PorterDuff.Mode.CLEAR);
     private final Path arrowHeadPath = new Path();
     private final RectF tempRect = new RectF();
@@ -152,6 +216,12 @@ public class SketchView extends View {
     private float panY = 0f;
     private ValueAnimator transformAnimator;
 
+    // Optional PDF page underlay (in world coordinates [0..underlayW, 0..underlayH])
+    private Bitmap underlayBitmap;
+    private float underlayW = 0f;
+    private float underlayH = 0f;
+    private boolean pdfPageMode = false;
+
     private final float dotSpacing;
     private final float dotRadius;
     private final float minArrowLength;
@@ -164,7 +234,9 @@ public class SketchView extends View {
     private BubblePrefs.BoardMode boardMode = BubblePrefs.BoardMode.LIVE;
     private BubblePrefs.BoardPattern boardPattern = BubblePrefs.BoardPattern.DOTS;
     private Tool currentTool = Tool.PEN;
-    private int selectedSwatchIndex = 0;
+    private PenEngine penEngine = PenEngine.BALLPOINT;
+    private HighlighterEngine highlighterEngine = HighlighterEngine.CHISEL;
+    private int currentInkColor = ThemePalette.ESPRESSO;
     private int thicknessIndex = 1;
     private boolean palmGuardEnabled = false;
 
@@ -172,7 +244,7 @@ public class SketchView extends View {
     private OnTransformChangeListener transformChangeListener;
     private OnTextPlaceRequestListener textPlaceRequestListener;
 
-    // Touch state machine & stylus tracking
+    // Explicit touch state machine
     private int touchState = TOUCH_IDLE;
     private int activePointerId = MotionEvent.INVALID_POINTER_ID;
     private boolean stylusDown = false;
@@ -185,6 +257,7 @@ public class SketchView extends View {
 
     // Active stroke data
     private Path activePath;
+    private final List<TimedPoint> activePoints = new ArrayList<>();
     private final List<PointF> activeSamples = new ArrayList<>();
     private float activeScreenLength = 0f;
     private float lastSampleScreenX = 0f;
@@ -239,8 +312,10 @@ public class SketchView extends View {
         eraserPaint.setXfermode(clearXfermode);
 
         patternPaint.setStyle(Paint.Style.FILL);
-
         textPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+
+        pageShadowPaint.setColor(0x28342617);
+        pageShadowPaint.setStyle(Paint.Style.FILL);
 
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
@@ -269,7 +344,6 @@ public class SketchView extends View {
         setBackgroundColor(Color.TRANSPARENT);
     }
 
-    // Direct screen <-> world coordinate conversion (no mutable matrix inversions)
     private float toWorldX(float sx) {
         return isLiveMode() ? sx : (sx - panX) / zoomScale;
     }
@@ -279,7 +353,40 @@ public class SketchView extends View {
     }
 
     public boolean isLiveMode() {
-        return boardMode == BubblePrefs.BoardMode.LIVE;
+        return !pdfPageMode && boardMode == BubblePrefs.BoardMode.LIVE;
+    }
+
+    public void setPdfPageMode(boolean enabled) {
+        this.pdfPageMode = enabled;
+        invalidate();
+    }
+
+    public void setUnderlayBitmap(Bitmap bmp, float pageWorldWidth, float pageWorldHeight) {
+        this.underlayBitmap = bmp;
+        this.underlayW = pageWorldWidth;
+        this.underlayH = pageWorldHeight;
+        this.pdfPageMode = (bmp != null);
+        fitUnderlayToView();
+        invalidate();
+    }
+
+    public void fitUnderlayToView() {
+        if (!pdfPageMode || underlayW <= 0f || underlayH <= 0f) {
+            return;
+        }
+        int vw = getWidth();
+        int vh = getHeight();
+        if (vw <= 0 || vh <= 0) {
+            post(this::fitUnderlayToView);
+            return;
+        }
+        float pad = dp(12f);
+        float fit = Math.min((vw - pad * 2f) / underlayW, (vh - pad * 2f) / underlayH);
+        zoomScale = clamp(fit, MIN_ZOOM, MAX_ZOOM);
+        panX = (vw - underlayW * zoomScale) * 0.5f;
+        panY = (vh - underlayH * zoomScale) * 0.5f;
+        notifyTransformChanged();
+        invalidate();
     }
 
     public void setOnHistoryChangeListener(OnHistoryChangeListener listener) {
@@ -300,10 +407,6 @@ public class SketchView extends View {
         this.palmGuardEnabled = enabled;
     }
 
-    public boolean isPalmGuardEnabled() {
-        return palmGuardEnabled;
-    }
-
     public void setBoardMode(BubblePrefs.BoardMode mode) {
         BubblePrefs.BoardMode safe = (mode != null) ? mode : BubblePrefs.BoardMode.LIVE;
         if (this.boardMode == safe) {
@@ -312,10 +415,11 @@ public class SketchView extends View {
         boolean wasLight = this.boardMode.isLight;
         this.boardMode = safe;
 
-        if (safe.isLight && !wasLight && selectedSwatchIndex == 0) {
-            selectedSwatchIndex = 1;
-        } else if (!safe.isLight && wasLight && selectedSwatchIndex == 1) {
-            selectedSwatchIndex = 0;
+        // Keep ink readable when switching between light & dark boards
+        if (safe.isLight && !wasLight && isVeryLightColor(currentInkColor)) {
+            currentInkColor = ThemePalette.ESPRESSO;
+        } else if (!safe.isLight && wasLight && isVeryDarkColor(currentInkColor)) {
+            currentInkColor = ThemePalette.CREAM;
         }
 
         if (isLiveMode()) {
@@ -351,16 +455,32 @@ public class SketchView extends View {
         return currentTool;
     }
 
-    public void setSelectedSwatchIndex(int index) {
-        this.selectedSwatchIndex = Math.max(0, Math.min(INK_COLORS.length - 1, index));
+    public void setPenEngine(PenEngine engine) {
+        if (engine != null) {
+            this.penEngine = engine;
+        }
     }
 
-    public int getSelectedSwatchIndex() {
-        return selectedSwatchIndex;
+    public PenEngine getPenEngine() {
+        return penEngine;
+    }
+
+    public void setHighlighterEngine(HighlighterEngine engine) {
+        if (engine != null) {
+            this.highlighterEngine = engine;
+        }
+    }
+
+    public HighlighterEngine getHighlighterEngine() {
+        return highlighterEngine;
+    }
+
+    public void setInkColor(int argbColor) {
+        this.currentInkColor = argbColor;
     }
 
     public int getCurrentInkColor() {
-        return INK_COLORS[selectedSwatchIndex];
+        return currentInkColor;
     }
 
     public void setThicknessIndex(int index) {
@@ -406,23 +526,207 @@ public class SketchView extends View {
         float sizePx = getTextSizeWorldPx();
         pushUndoSnapshot();
         strokes.add(new Stroke(
-                Tool.TEXT,
-                getCurrentInkColor(),
-                sizePx,
-                null,
-                worldX,
-                worldY,
-                worldX,
-                worldY,
-                false,
-                trimmed
+                Tool.TEXT, penEngine, highlighterEngine,
+                currentInkColor, sizePx, null, null,
+                worldX, worldY, worldX, worldY, false, trimmed
         ));
         redoStack.clear();
         notifyHistoryChanged();
         invalidate();
     }
 
+    // ---- ML Kit Handwriting -> Text ----
+
+    public boolean hasPenStrokes() {
+        for (Stroke s : strokes) {
+            if (s.tool == Tool.PEN && s.points != null && !s.points.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Ink buildMlKitInk() {
+        Ink.Builder inkBuilder = Ink.builder();
+        for (Stroke s : strokes) {
+            if (s.tool != Tool.PEN || s.points == null || s.points.isEmpty()) {
+                continue;
+            }
+            Ink.Stroke.Builder strokeBuilder = Ink.Stroke.builder();
+            for (TimedPoint tp : s.points) {
+                strokeBuilder.addPoint(Ink.Point.create(tp.x, tp.y, tp.t));
+            }
+            inkBuilder.addStroke(strokeBuilder.build());
+        }
+        return inkBuilder.build();
+    }
+
+    public void replacePenStrokesWithText(String recognizedText) {
+        if (recognizedText == null || recognizedText.trim().isEmpty()) {
+            return;
+        }
+        float minX = Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        boolean found = false;
+
+        for (Stroke s : strokes) {
+            if (s.tool == Tool.PEN && s.points != null && !s.points.isEmpty()) {
+                for (TimedPoint tp : s.points) {
+                    if (tp.x < minX) minX = tp.x;
+                    if (tp.y < minY) minY = tp.y;
+                    if (tp.y > maxY) maxY = tp.y;
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            return;
+        }
+
+        pushUndoSnapshot();
+        strokes.removeIf(s -> s.tool == Tool.PEN);
+        float textSize = getTextSizeWorldPx();
+        float baselineY = (minY + maxY) * 0.5f + textSize * 0.3f;
+        strokes.add(new Stroke(
+                Tool.TEXT, penEngine, highlighterEngine,
+                currentInkColor, textSize, null, null,
+                minX, baselineY, minX, baselineY, false, recognizedText.trim()
+        ));
+        redoStack.clear();
+        notifyHistoryChanged();
+        invalidate();
+    }
+
+    // ---- JSON Serialization (Notebooks & PDF Page Annotations) ----
+
+    public JSONObject toJson() {
+        JSONObject root = new JSONObject();
+        try {
+            root.put("boardMode", boardMode.name());
+            root.put("boardPattern", boardPattern.name());
+            JSONArray arr = new JSONArray();
+            for (Stroke s : strokes) {
+                JSONObject o = new JSONObject();
+                o.put("tool", s.tool.name());
+                o.put("penEngine", s.penEngine.name());
+                o.put("highlighterEngine", s.highlighterEngine.name());
+                o.put("color", s.color);
+                o.put("width", s.strokeWidth);
+                o.put("sx", s.startX);
+                o.put("sy", s.startY);
+                o.put("ex", s.endX);
+                o.put("ey", s.endY);
+                o.put("dot", s.isDot);
+                if (s.text != null) {
+                    o.put("text", s.text);
+                }
+                if (s.points != null && !s.points.isEmpty()) {
+                    JSONArray pts = new JSONArray();
+                    for (TimedPoint tp : s.points) {
+                        JSONArray p = new JSONArray();
+                        p.put(tp.x);
+                        p.put(tp.y);
+                        p.put(tp.t);
+                        pts.put(p);
+                    }
+                    o.put("pts", pts);
+                }
+                arr.put(o);
+            }
+            root.put("strokes", arr);
+        } catch (JSONException ignored) {
+        }
+        return root;
+    }
+
+    public void loadFromJson(JSONObject root) {
+        strokes.clear();
+        undoStack.clear();
+        redoStack.clear();
+        if (root != null) {
+            if (!pdfPageMode && root.has("boardMode")) {
+                boardMode = BubblePrefs.BoardMode.fromName(root.optString("boardMode"));
+            }
+            if (root.has("boardPattern")) {
+                boardPattern = BubblePrefs.BoardPattern.fromName(root.optString("boardPattern"));
+            }
+            JSONArray arr = root.optJSONArray("strokes");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Tool tool = parseToolSafe(o.optString("tool"));
+                    PenEngine pe = PenEngine.fromName(o.optString("penEngine"));
+                    HighlighterEngine he = HighlighterEngine.fromName(o.optString("highlighterEngine"));
+                    int color = o.optInt("color", ThemePalette.ESPRESSO);
+                    float width = (float) o.optDouble("width", 6.0);
+                    float sx = (float) o.optDouble("sx", 0.0);
+                    float sy = (float) o.optDouble("sy", 0.0);
+                    float ex = (float) o.optDouble("ex", 0.0);
+                    float ey = (float) o.optDouble("ey", 0.0);
+                    boolean isDot = o.optBoolean("dot", false);
+                    String text = o.has("text") ? o.optString("text") : null;
+
+                    List<TimedPoint> points = null;
+                    Path path = null;
+                    JSONArray pts = o.optJSONArray("pts");
+                    if (pts != null && pts.length() > 0) {
+                        points = new ArrayList<>(pts.length());
+                        path = new Path();
+                        for (int j = 0; j < pts.length(); j++) {
+                            JSONArray p = pts.optJSONArray(j);
+                            if (p == null || p.length() < 2) continue;
+                            float px = (float) p.optDouble(0, 0.0);
+                            float py = (float) p.optDouble(1, 0.0);
+                            long pt = p.length() >= 3 ? p.optLong(2, 0L) : 0L;
+                            points.add(new TimedPoint(px, py, pt));
+                            if (j == 0) {
+                                path.moveTo(px, py);
+                            } else {
+                                TimedPoint prev = points.get(points.size() - 2);
+                                path.quadTo(prev.x, prev.y, (prev.x + px) * 0.5f, (prev.y + py) * 0.5f);
+                            }
+                        }
+                        if (!points.isEmpty()) {
+                            TimedPoint lastPt = points.get(points.size() - 1);
+                            path.lineTo(lastPt.x, lastPt.y);
+                        }
+                    }
+                    strokes.add(new Stroke(tool, pe, he, color, width, path, points,
+                            sx, sy, ex, ey, isDot, text));
+                }
+            }
+        }
+        notifyHistoryChanged();
+        invalidate();
+    }
+
+    private static Tool parseToolSafe(String name) {
+        if (name != null) {
+            for (Tool t : Tool.values()) {
+                if (t.name().equalsIgnoreCase(name)) return t;
+            }
+        }
+        return Tool.PEN;
+    }
+
+    public void renderAnnotationsOntoCanvas(Canvas canvas, float scaleX, float scaleY) {
+        int layer = canvas.saveLayer(0f, 0f, canvas.getWidth(), canvas.getHeight(), null);
+        canvas.save();
+        canvas.scale(scaleX, scaleY);
+        for (Stroke stroke : strokes) {
+            drawStroke(canvas, stroke);
+        }
+        canvas.restore();
+        canvas.restoreToCount(layer);
+    }
+
     public void fitContentOrReset() {
+        if (pdfPageMode && underlayW > 0f && underlayH > 0f) {
+            fitUnderlayToView();
+            return;
+        }
         if (isLiveMode()) {
             resetLiveIdentityTransform();
             notifyTransformChanged();
@@ -441,10 +745,8 @@ public class SketchView extends View {
             float bw = Math.max(1f, bounds.width() + exportPaddingPx * 2f);
             float bh = Math.max(1f, bounds.height() + exportPaddingPx * 2f);
             targetZoom = clamp(Math.min(vw / bw, vh / bh), MIN_ZOOM, AUTO_FIT_MAX_ZOOM);
-            float cx = bounds.centerX();
-            float cy = bounds.centerY();
-            targetPanX = vw * 0.5f - cx * targetZoom;
-            targetPanY = vh * 0.5f - cy * targetZoom;
+            targetPanX = vw * 0.5f - bounds.centerX() * targetZoom;
+            targetPanY = vh * 0.5f - bounds.centerY() * targetZoom;
         }
 
         animateTransformTo(targetZoom, targetPanX, targetPanY);
@@ -506,9 +808,7 @@ public class SketchView extends View {
     }
 
     public void undo() {
-        if (undoStack.isEmpty()) {
-            return;
-        }
+        if (undoStack.isEmpty()) return;
         redoStack.push(new ArrayList<>(strokes));
         strokes.clear();
         strokes.addAll(undoStack.pop());
@@ -517,9 +817,7 @@ public class SketchView extends View {
     }
 
     public void redo() {
-        if (redoStack.isEmpty()) {
-            return;
-        }
+        if (redoStack.isEmpty()) return;
         undoStack.push(new ArrayList<>(strokes));
         strokes.clear();
         strokes.addAll(redoStack.pop());
@@ -528,9 +826,7 @@ public class SketchView extends View {
     }
 
     public void clearCanvas() {
-        if (strokes.isEmpty()) {
-            return;
-        }
+        if (strokes.isEmpty()) return;
         pushUndoSnapshot();
         strokes.clear();
         redoStack.clear();
@@ -552,9 +848,7 @@ public class SketchView extends View {
             viewW = getResources().getDisplayMetrics().widthPixels;
             viewH = getResources().getDisplayMetrics().heightPixels;
         }
-        if (viewW <= 0 || viewH <= 0) {
-            return null;
-        }
+        if (viewW <= 0 || viewH <= 0) return null;
 
         Bitmap bitmap = Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
@@ -568,12 +862,32 @@ public class SketchView extends View {
         return bitmap;
     }
 
+    public Bitmap exportThumbnailBitmap(int targetW, int targetH) {
+        Bitmap bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.drawColor(isLiveMode() ? BubblePrefs.BoardMode.WARM_PAPER.bgColor : boardMode.bgColor);
+
+        RectF bounds = computeContentBounds();
+        if (bounds != null) {
+            float bw = Math.max(1f, bounds.width() + 40f);
+            float bh = Math.max(1f, bounds.height() + 40f);
+            float scale = Math.min(targetW / bw, targetH / bh);
+            float ox = targetW * 0.5f - bounds.centerX() * scale;
+            float oy = targetH * 0.5f - bounds.centerY() * scale;
+            canvas.save();
+            canvas.translate(ox, oy);
+            canvas.scale(scale, scale);
+            for (Stroke s : strokes) {
+                drawStroke(canvas, s);
+            }
+            canvas.restore();
+        }
+        return bmp;
+    }
+
     public Bitmap exportToBitmap() {
         RectF bounds = computeContentBounds();
-        float worldL;
-        float worldT;
-        float worldR;
-        float worldB;
+        float worldL, worldT, worldR, worldB;
 
         if (bounds != null) {
             float worldPad = exportPaddingPx / Math.max(0.25f, isLiveMode() ? 1f : zoomScale);
@@ -625,13 +939,9 @@ public class SketchView extends View {
     }
 
     public boolean exportToPngFile(File outputFile) {
-        if (outputFile == null) {
-            return false;
-        }
+        if (outputFile == null) return false;
         File parent = outputFile.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            return false;
-        }
+        if (parent != null && !parent.exists() && !parent.mkdirs()) return false;
         Bitmap bitmap = exportToBitmap();
         try (FileOutputStream fos = new FileOutputStream(outputFile)) {
             return bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos);
@@ -647,9 +957,7 @@ public class SketchView extends View {
         boolean hasAny = false;
 
         for (Stroke stroke : strokes) {
-            if (stroke.tool == Tool.ERASER) {
-                continue;
-            }
+            if (stroke.tool == Tool.ERASER) continue;
             float pad = stroke.strokeWidth * 0.5f + 4f;
             boolean valid = false;
 
@@ -657,12 +965,8 @@ public class SketchView extends View {
                 case PEN:
                 case HIGHLIGHTER:
                     if (stroke.isDot) {
-                        tempRect.set(
-                                stroke.startX - pad,
-                                stroke.startY - pad,
-                                stroke.startX + pad,
-                                stroke.startY + pad
-                        );
+                        tempRect.set(stroke.startX - pad, stroke.startY - pad,
+                                stroke.startX + pad, stroke.startY + pad);
                         valid = true;
                     } else if (stroke.path != null) {
                         stroke.path.computeBounds(tempRect, true);
@@ -670,32 +974,25 @@ public class SketchView extends View {
                         valid = true;
                     }
                     break;
-
                 case ARROW: {
                     float dist = (float) Math.hypot(stroke.endX - stroke.startX, stroke.endY - stroke.startY);
                     float arrowPad = Math.max(pad, computeArrowHeadLength(stroke.strokeWidth, dist));
-                    tempRect.set(
-                            Math.min(stroke.startX, stroke.endX) - arrowPad,
+                    tempRect.set(Math.min(stroke.startX, stroke.endX) - arrowPad,
                             Math.min(stroke.startY, stroke.endY) - arrowPad,
                             Math.max(stroke.startX, stroke.endX) + arrowPad,
-                            Math.max(stroke.startY, stroke.endY) + arrowPad
-                    );
+                            Math.max(stroke.startY, stroke.endY) + arrowPad);
                     valid = true;
                     break;
                 }
-
                 case LINE:
                 case CIRCLE:
                 case BOX:
-                    tempRect.set(
-                            Math.min(stroke.startX, stroke.endX) - pad,
+                    tempRect.set(Math.min(stroke.startX, stroke.endX) - pad,
                             Math.min(stroke.startY, stroke.endY) - pad,
                             Math.max(stroke.startX, stroke.endX) + pad,
-                            Math.max(stroke.startY, stroke.endY) + pad
-                    );
+                            Math.max(stroke.startY, stroke.endY) + pad);
                     valid = true;
                     break;
-
                 case TEXT:
                     if (stroke.text != null && !stroke.text.isEmpty()) {
                         computeTextBounds(stroke, tempRect);
@@ -703,7 +1000,6 @@ public class SketchView extends View {
                         valid = true;
                     }
                     break;
-
                 case HAND:
                 case ERASER:
                     break;
@@ -725,31 +1021,22 @@ public class SketchView extends View {
         textPaint.setTextSize(stroke.strokeWidth);
         textPaint.getFontMetrics(fontMetrics);
         float tw = textPaint.measureText(stroke.text);
-        out.set(
-                stroke.startX,
-                stroke.startY + fontMetrics.ascent,
-                stroke.startX + tw,
-                stroke.startY + fontMetrics.descent
-        );
+        out.set(stroke.startX, stroke.startY + fontMetrics.ascent,
+                stroke.startX + tw, stroke.startY + fontMetrics.descent);
     }
 
     private int resolveFallbackLiveBg() {
         double lumSum = 0.0;
         int count = 0;
         for (Stroke stroke : strokes) {
-            if (stroke.tool == Tool.ERASER) {
-                continue;
-            }
+            if (stroke.tool == Tool.ERASER) continue;
             float r = Color.red(stroke.color) / 255f;
             float g = Color.green(stroke.color) / 255f;
             float b = Color.blue(stroke.color) / 255f;
             lumSum += (0.2126 * r + 0.7152 * g + 0.0722 * b);
             count++;
         }
-        if (count == 0) {
-            return BubblePrefs.BoardMode.MATTE_SLATE.bgColor;
-        }
-        return ((lumSum / count) >= 0.45)
+        return (count == 0 || (lumSum / count) >= 0.45)
                 ? BubblePrefs.BoardMode.MATTE_SLATE.bgColor
                 : BubblePrefs.BoardMode.WARM_PAPER.bgColor;
     }
@@ -759,9 +1046,7 @@ public class SketchView extends View {
         super.onDraw(canvas);
         int viewW = getWidth();
         int viewH = getHeight();
-        if (viewW <= 0 || viewH <= 0) {
-            return;
-        }
+        if (viewW <= 0 || viewH <= 0) return;
 
         if (isLiveMode()) {
             zoomScale = 1.0f;
@@ -776,11 +1061,19 @@ public class SketchView extends View {
             return;
         }
 
-        // 1. Full-bleed board background color across 0..viewW, 0..viewH
-        canvas.drawColor(boardMode.bgColor);
+        // 1. Full-bleed background fill
+        canvas.drawColor(pdfPageMode ? 0xFFE8D5BE : boardMode.bgColor);
 
-        // 2. Infinite tiled patterns across visible world bounds
-        if (boardPattern != BubblePrefs.BoardPattern.NONE) {
+        // 2. Underlay PDF page or infinite tiled patterns
+        if (pdfPageMode && underlayBitmap != null && !underlayBitmap.isRecycled()) {
+            canvas.save();
+            canvas.translate(panX, panY);
+            canvas.scale(zoomScale, zoomScale);
+            canvas.drawRect(4f, 6f, underlayW + 4f, underlayH + 6f, pageShadowPaint);
+            tempRect.set(0f, 0f, underlayW, underlayH);
+            canvas.drawBitmap(underlayBitmap, null, tempRect, bitmapPaint);
+            canvas.restore();
+        } else if (boardPattern != BubblePrefs.BoardPattern.NONE) {
             float wL = toWorldX(0f);
             float wT = toWorldY(0f);
             float wR = toWorldX(viewW);
@@ -851,32 +1144,15 @@ public class SketchView extends View {
     private void drawStroke(Canvas canvas, Stroke stroke) {
         switch (stroke.tool) {
             case PEN:
-                drawPaint.setColor(stroke.color);
-                drawPaint.setAlpha(255);
-                drawPaint.setStrokeWidth(stroke.strokeWidth);
-                if (stroke.isDot) {
-                    fillPaint.setXfermode(null);
-                    fillPaint.setColor(stroke.color);
-                    fillPaint.setAlpha(255);
-                    canvas.drawCircle(stroke.startX, stroke.startY, stroke.strokeWidth * 0.5f, fillPaint);
-                } else if (stroke.path != null) {
-                    canvas.drawPath(stroke.path, drawPaint);
-                }
+                drawPenStroke(canvas, stroke.penEngine, stroke.color, stroke.strokeWidth,
+                        stroke.path, stroke.points, stroke.startX, stroke.startY, stroke.isDot);
                 break;
 
-            case HIGHLIGHTER: {
-                int markerColor = applyAlpha(stroke.color, HIGHLIGHTER_ALPHA);
-                if (stroke.isDot) {
-                    fillPaint.setXfermode(null);
-                    fillPaint.setColor(markerColor);
-                    canvas.drawCircle(stroke.startX, stroke.startY, stroke.strokeWidth * 0.5f, fillPaint);
-                } else if (stroke.path != null) {
-                    drawPaint.setColor(markerColor);
-                    drawPaint.setStrokeWidth(stroke.strokeWidth);
-                    canvas.drawPath(stroke.path, drawPaint);
-                }
+            case HIGHLIGHTER:
+                drawHighlighterStroke(canvas, stroke.highlighterEngine, stroke.color,
+                        stroke.strokeWidth, stroke.path, stroke.startX, stroke.startY,
+                        stroke.endX, stroke.endY, stroke.isDot);
                 break;
-            }
 
             case ERASER:
                 if (stroke.isDot) {
@@ -890,8 +1166,8 @@ public class SketchView extends View {
                 break;
 
             case LINE:
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(stroke.color);
-                drawPaint.setAlpha(255);
                 drawPaint.setStrokeWidth(stroke.strokeWidth);
                 canvas.drawLine(stroke.startX, stroke.startY, stroke.endX, stroke.endY, drawPaint);
                 break;
@@ -902,28 +1178,20 @@ public class SketchView extends View {
                 break;
 
             case CIRCLE:
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(stroke.color);
-                drawPaint.setAlpha(255);
                 drawPaint.setStrokeWidth(stroke.strokeWidth);
-                tempRect.set(
-                        Math.min(stroke.startX, stroke.endX),
-                        Math.min(stroke.startY, stroke.endY),
-                        Math.max(stroke.startX, stroke.endX),
-                        Math.max(stroke.startY, stroke.endY)
-                );
+                tempRect.set(Math.min(stroke.startX, stroke.endX), Math.min(stroke.startY, stroke.endY),
+                        Math.max(stroke.startX, stroke.endX), Math.max(stroke.startY, stroke.endY));
                 canvas.drawOval(tempRect, drawPaint);
                 break;
 
             case BOX:
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(stroke.color);
-                drawPaint.setAlpha(255);
                 drawPaint.setStrokeWidth(stroke.strokeWidth);
-                tempRect.set(
-                        Math.min(stroke.startX, stroke.endX),
-                        Math.min(stroke.startY, stroke.endY),
-                        Math.max(stroke.startX, stroke.endX),
-                        Math.max(stroke.startY, stroke.endY)
-                );
+                tempRect.set(Math.min(stroke.startX, stroke.endX), Math.min(stroke.startY, stroke.endY),
+                        Math.max(stroke.startX, stroke.endX), Math.max(stroke.startY, stroke.endY));
                 canvas.drawRoundRect(tempRect, boxCornerRadius, boxCornerRadius, drawPaint);
                 break;
 
@@ -940,23 +1208,127 @@ public class SketchView extends View {
         }
     }
 
-    private void drawActiveStroke(Canvas canvas) {
-        if (touchState != TOUCH_DRAW || activePointerId == MotionEvent.INVALID_POINTER_ID) {
+    private void drawPenStroke(Canvas canvas, PenEngine engine, int color, float width,
+                               Path path, List<TimedPoint> points,
+                               float sx, float sy, boolean isDot) {
+        if (isDot) {
+            fillPaint.setXfermode(null);
+            fillPaint.setColor(engine == PenEngine.PENCIL ? scaleColorAlpha(color, PENCIL_ALPHA / 255f) : color);
+            canvas.drawCircle(sx, sy, width * 0.5f, fillPaint);
             return;
         }
-        int inkColor = getCurrentInkColor();
+
+        if (engine == PenEngine.FOUNTAIN && points != null && points.size() >= 2) {
+            drawPaint.setColor(color);
+            drawPaint.setStrokeCap(Paint.Cap.ROUND);
+            drawPaint.setStrokeJoin(Paint.Join.ROUND);
+            for (int i = 1; i < points.size(); i++) {
+                TimedPoint p0 = points.get(i - 1);
+                TimedPoint p1 = points.get(i);
+                float dist = (float) Math.hypot(p1.x - p0.x, p1.y - p0.y);
+                long dt = Math.max(4L, p1.t - p0.t);
+                float velocity = dist / dt; // px/ms
+                float factor = clamp(1.36f - velocity * 0.48f, 0.48f, 1.38f);
+                // Slightly fuller on downward strokes for calligraphic nib character
+                if (p1.y > p0.y) {
+                    factor = Math.min(1.45f, factor * 1.12f);
+                }
+                drawPaint.setStrokeWidth(Math.max(1.2f, width * factor));
+                canvas.drawLine(p0.x, p0.y, p1.x, p1.y, drawPaint);
+            }
+            return;
+        }
+
+        if (path == null) return;
+
+        if (engine == PenEngine.PENCIL) {
+            // Soft graphite grain: feathered outer pass + textured core
+            drawPaint.setStrokeCap(Paint.Cap.ROUND);
+            drawPaint.setStrokeJoin(Paint.Join.ROUND);
+            drawPaint.setColor(scaleColorAlpha(color, 0.24f));
+            drawPaint.setStrokeWidth(width * 1.45f);
+            canvas.drawPath(path, drawPaint);
+
+            drawPaint.setColor(scaleColorAlpha(color, PENCIL_ALPHA / 255f));
+            drawPaint.setStrokeWidth(width * 0.92f);
+            canvas.drawPath(path, drawPaint);
+            return;
+        }
+
+        if (engine == PenEngine.MONO_TECH) {
+            // Crisp zero-taper constant-width technical pen
+            drawPaint.setStrokeCap(Paint.Cap.BUTT);
+            drawPaint.setStrokeJoin(Paint.Join.MITER);
+            drawPaint.setColor(color);
+            drawPaint.setStrokeWidth(width);
+            canvas.drawPath(path, drawPaint);
+            drawPaint.setStrokeCap(Paint.Cap.ROUND);
+            drawPaint.setStrokeJoin(Paint.Join.ROUND);
+            return;
+        }
+
+        // BALLPOINT (default smooth uniform anti-aliased ink)
+        drawPaint.setStrokeCap(Paint.Cap.ROUND);
+        drawPaint.setStrokeJoin(Paint.Join.ROUND);
+        drawPaint.setColor(color);
+        drawPaint.setStrokeWidth(width);
+        canvas.drawPath(path, drawPaint);
+    }
+
+    private void drawHighlighterStroke(Canvas canvas, HighlighterEngine engine, int color, float width,
+                                       Path path, float sx, float sy, float ex, float ey, boolean isDot) {
+        int baseAlpha = Color.alpha(color);
+        int effAlpha = (baseAlpha >= 245) ? DEFAULT_HIGHLIGHTER_ALPHA : Math.min(baseAlpha, 140);
+        int markerColor = Color.argb(effAlpha, Color.red(color), Color.green(color), Color.blue(color));
+
+        if (engine == HighlighterEngine.STRAIGHT_UNDERLINE) {
+            drawPaint.setStrokeCap(Paint.Cap.SQUARE);
+            drawPaint.setStrokeJoin(Paint.Join.MITER);
+            drawPaint.setColor(markerColor);
+            drawPaint.setStrokeWidth(width);
+            canvas.drawLine(sx, sy, ex, ey, drawPaint);
+            drawPaint.setStrokeCap(Paint.Cap.ROUND);
+            drawPaint.setStrokeJoin(Paint.Join.ROUND);
+            return;
+        }
+
+        if (isDot) {
+            fillPaint.setXfermode(null);
+            fillPaint.setColor(markerColor);
+            canvas.drawCircle(sx, sy, width * 0.5f, fillPaint);
+            return;
+        }
+
+        if (path == null) return;
+        drawPaint.setColor(markerColor);
+        drawPaint.setStrokeWidth(width);
+        if (engine == HighlighterEngine.CHISEL) {
+            drawPaint.setStrokeCap(Paint.Cap.SQUARE);
+            drawPaint.setStrokeJoin(Paint.Join.BEVEL);
+        } else {
+            drawPaint.setStrokeCap(Paint.Cap.ROUND);
+            drawPaint.setStrokeJoin(Paint.Join.ROUND);
+        }
+        canvas.drawPath(path, drawPaint);
+        drawPaint.setStrokeCap(Paint.Cap.ROUND);
+        drawPaint.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    private void drawActiveStroke(Canvas canvas) {
+        if (touchState != TOUCH_DRAW || activePointerId == MotionEvent.INVALID_POINTER_ID) return;
+        int inkColor = currentInkColor;
         float width = getStrokeWidthPx();
 
         if (snappedTool == Tool.LINE) {
+            drawPaint.setStrokeCap(Paint.Cap.ROUND);
             drawPaint.setColor(inkColor);
-            drawPaint.setAlpha(255);
             drawPaint.setStrokeWidth(width);
             canvas.drawLine(snapStartX, snapStartY, snapEndX, snapEndY, drawPaint);
             return;
         }
         if (snappedTool == Tool.CIRCLE) {
+            drawPaint.setStrokeCap(Paint.Cap.ROUND);
             drawPaint.setColor(inkColor);
-            drawPaint.setAlpha(255);
             drawPaint.setStrokeWidth(width);
             tempRect.set(snapStartX, snapStartY, snapEndX, snapEndY);
             canvas.drawOval(tempRect, drawPaint);
@@ -965,30 +1337,19 @@ public class SketchView extends View {
 
         switch (currentTool) {
             case PEN:
-                if (activeMoved && activePath != null) {
-                    drawPaint.setColor(inkColor);
-                    drawPaint.setAlpha(255);
-                    drawPaint.setStrokeWidth(width);
-                    canvas.drawPath(activePath, drawPaint);
-                } else {
-                    fillPaint.setXfermode(null);
-                    fillPaint.setColor(inkColor);
-                    fillPaint.setAlpha(255);
-                    canvas.drawCircle(startX, startY, width * 0.5f, fillPaint);
-                }
+                drawPenStroke(canvas, penEngine, inkColor, width,
+                        activePath, activePoints, startX, startY, !activeMoved);
                 break;
 
             case HIGHLIGHTER: {
                 float hw = getHighlighterWidthPx();
-                int markerColor = applyAlpha(inkColor, HIGHLIGHTER_ALPHA);
-                if (activeMoved && activePath != null) {
-                    drawPaint.setColor(markerColor);
-                    drawPaint.setStrokeWidth(hw);
-                    canvas.drawPath(activePath, drawPaint);
+                if (highlighterEngine == HighlighterEngine.STRAIGHT_UNDERLINE) {
+                    float[] snapped = snapOrthogonal(startX, startY, currentX, currentY);
+                    drawHighlighterStroke(canvas, highlighterEngine, inkColor, hw,
+                            null, startX, startY, snapped[0], snapped[1], false);
                 } else {
-                    fillPaint.setXfermode(null);
-                    fillPaint.setColor(markerColor);
-                    canvas.drawCircle(startX, startY, hw * 0.5f, fillPaint);
+                    drawHighlighterStroke(canvas, highlighterEngine, inkColor, hw,
+                            activePath, startX, startY, currentX, currentY, !activeMoved);
                 }
                 break;
             }
@@ -1007,8 +1368,8 @@ public class SketchView extends View {
             }
 
             case LINE:
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(inkColor);
-                drawPaint.setAlpha(255);
                 drawPaint.setStrokeWidth(width);
                 canvas.drawLine(startX, startY, currentX, currentY, drawPaint);
                 break;
@@ -1018,28 +1379,20 @@ public class SketchView extends View {
                 break;
 
             case CIRCLE:
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(inkColor);
-                drawPaint.setAlpha(255);
                 drawPaint.setStrokeWidth(width);
-                tempRect.set(
-                        Math.min(startX, currentX),
-                        Math.min(startY, currentY),
-                        Math.max(startX, currentX),
-                        Math.max(startY, currentY)
-                );
+                tempRect.set(Math.min(startX, currentX), Math.min(startY, currentY),
+                        Math.max(startX, currentX), Math.max(startY, currentY));
                 canvas.drawOval(tempRect, drawPaint);
                 break;
 
             case BOX:
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(inkColor);
-                drawPaint.setAlpha(255);
                 drawPaint.setStrokeWidth(width);
-                tempRect.set(
-                        Math.min(startX, currentX),
-                        Math.min(startY, currentY),
-                        Math.max(startX, currentX),
-                        Math.max(startY, currentY)
-                );
+                tempRect.set(Math.min(startX, currentX), Math.min(startY, currentY),
+                        Math.max(startX, currentX), Math.max(startY, currentY));
                 canvas.drawRoundRect(tempRect, boxCornerRadius, boxCornerRadius, drawPaint);
                 break;
 
@@ -1047,6 +1400,13 @@ public class SketchView extends View {
             case HAND:
                 break;
         }
+    }
+
+    private float[] snapOrthogonal(float sx, float sy, float ex, float ey) {
+        if (Math.abs(ex - sx) >= Math.abs(ey - sy)) {
+            return new float[] { ex, sy };
+        }
+        return new float[] { sx, ey };
     }
 
     private float computeArrowHeadLength(float strokeWidth, float distance) {
@@ -1059,8 +1419,8 @@ public class SketchView extends View {
         float dy = ey - sy;
         float distance = (float) Math.hypot(dx, dy);
 
+        drawPaint.setStrokeCap(Paint.Cap.ROUND);
         drawPaint.setColor(color);
-        drawPaint.setAlpha(255);
         drawPaint.setStrokeWidth(strokeWidth);
 
         if (distance < minArrowLength) {
@@ -1078,9 +1438,8 @@ public class SketchView extends View {
         float y2 = ey - headLength * (float) Math.sin(angle + wingAngle);
 
         float shaftTrim = headLength * 0.60f;
-        float shaftEndX = ex - shaftTrim * (float) Math.cos(angle);
-        float shaftEndY = ey - shaftTrim * (float) Math.sin(angle);
-        canvas.drawLine(sx, sy, shaftEndX, shaftEndY, drawPaint);
+        canvas.drawLine(sx, sy, ex - shaftTrim * (float) Math.cos(angle),
+                ey - shaftTrim * (float) Math.sin(angle), drawPaint);
 
         arrowHeadPath.reset();
         arrowHeadPath.moveTo(ex, ey);
@@ -1090,7 +1449,6 @@ public class SketchView extends View {
 
         fillPaint.setXfermode(null);
         fillPaint.setColor(color);
-        fillPaint.setAlpha(255);
         canvas.drawPath(arrowHeadPath, fillPaint);
     }
 
@@ -1122,7 +1480,6 @@ public class SketchView extends View {
             }
         }
 
-        // Only run ScaleGestureDetector while explicitly in TOUCH_PAN_ZOOM on non-Live boards
         if (touchState == TOUCH_PAN_ZOOM && !isLiveMode() && pointerCount >= 2) {
             scaleDetector.onTouchEvent(event);
         }
@@ -1146,7 +1503,6 @@ public class SketchView extends View {
                 downScreenX = event.getX(0);
                 downScreenY = event.getY(0);
 
-                // Single-finger pan ONLY when Hand tool is explicitly selected
                 if (currentTool == Tool.HAND && !isLiveMode()) {
                     touchState = TOUCH_PAN_ZOOM;
                     prevFocusX = downScreenX;
@@ -1178,9 +1534,11 @@ public class SketchView extends View {
                     return true;
                 }
 
-                if (isFreehandTool(currentTool)) {
+                if (isFreehandTool(currentTool) && !isStraightHighlighter()) {
                     activePath = new Path();
                     activePath.moveTo(startX, startY);
+                    activePoints.clear();
+                    activePoints.add(new TimedPoint(startX, startY, event.getEventTime()));
                     activeSamples.clear();
                     activeSamples.add(new PointF(startX, startY));
                     activeScreenLength = 0f;
@@ -1193,6 +1551,7 @@ public class SketchView extends View {
                     }
                 } else {
                     activePath = null;
+                    activePoints.clear();
                 }
                 invalidate();
                 return true;
@@ -1200,14 +1559,10 @@ public class SketchView extends View {
 
             case MotionEvent.ACTION_POINTER_DOWN: {
                 handler.removeCallbacks(holdSnapRunnable);
-
-                // While active stylus is down, ignore concurrent finger touches
                 if (stylusDown && actionToolType == MotionEvent.TOOL_TYPE_FINGER) {
                     return true;
                 }
-
                 if (isLiveMode()) {
-                    // Live mode stays locked at 1.0x (no pinch/pan)
                     return true;
                 }
 
@@ -1222,9 +1577,7 @@ public class SketchView extends View {
                     } else if (currentTool != Tool.TEXT) {
                         commitActiveStroke();
                     } else if (draggingTextIndex >= 0) {
-                        if (!textMoved && !undoStack.isEmpty()) {
-                            undoStack.pop();
-                        }
+                        if (!textMoved && !undoStack.isEmpty()) undoStack.pop();
                         draggingTextIndex = -1;
                         textMoved = false;
                     }
@@ -1239,9 +1592,7 @@ public class SketchView extends View {
 
             case MotionEvent.ACTION_MOVE: {
                 if (touchState == TOUCH_PAN_ZOOM) {
-                    if (isLiveMode()) {
-                        return true;
-                    }
+                    if (isLiveMode()) return true;
                     if (pointerCount >= 2) {
                         float fx = (event.getX(0) + event.getX(1)) * 0.5f;
                         float fy = (event.getY(0) + event.getY(1)) * 0.5f;
@@ -1267,14 +1618,10 @@ public class SketchView extends View {
                     return true;
                 }
 
-                if (touchState != TOUCH_DRAW) {
-                    return true;
-                }
+                if (touchState != TOUCH_DRAW) return true;
 
                 int idx = event.findPointerIndex(activePointerId);
-                if (idx < 0) {
-                    return true;
-                }
+                if (idx < 0) return true;
 
                 if (currentTool == Tool.TEXT) {
                     float sx = event.getX(idx);
@@ -1289,7 +1636,8 @@ public class SketchView extends View {
                         float nx = textOrigX + (wx - textDragStartX);
                         float ny = textOrigY + (wy - textDragStartY);
                         strokes.set(draggingTextIndex, new Stroke(
-                                Tool.TEXT, orig.color, orig.strokeWidth, null,
+                                Tool.TEXT, orig.penEngine, orig.highlighterEngine,
+                                orig.color, orig.strokeWidth, null, null,
                                 nx, ny, nx, ny, false, orig.text
                         ));
                         invalidate();
@@ -1297,28 +1645,21 @@ public class SketchView extends View {
                     return true;
                 }
 
-                if (snappedTool != null) {
-                    return true;
-                }
+                if (snappedTool != null) return true;
 
-                if (isFreehandTool(currentTool)) {
-                    // Consume batched historical points for silky-smooth curves
+                if (isFreehandTool(currentTool) && !isStraightHighlighter()) {
                     int historySize = event.getHistorySize();
                     for (int h = 0; h < historySize; h++) {
                         appendFreehandPoint(
                                 event.getHistoricalX(idx, h),
-                                event.getHistoricalY(idx, h)
+                                event.getHistoricalY(idx, h),
+                                event.getHistoricalEventTime(h)
                         );
                     }
-                }
-
-                float sx = event.getX(idx);
-                float sy = event.getY(idx);
-                if (isFreehandTool(currentTool)) {
-                    appendFreehandPoint(sx, sy);
+                    appendFreehandPoint(event.getX(idx), event.getY(idx), event.getEventTime());
                 } else {
-                    float wx = toWorldX(sx);
-                    float wy = toWorldY(sy);
+                    float wx = toWorldX(event.getX(idx));
+                    float wy = toWorldY(event.getY(idx));
                     if (Math.hypot(wx - startX, wy - startY) >= 2.0f) {
                         activeMoved = true;
                     }
@@ -1337,7 +1678,6 @@ public class SketchView extends View {
                     lastStylusEventTimeMs = SystemClock.uptimeMillis();
                 }
 
-                // Official OS Palm Rollback (API 33+): cancel pointer flagged by OS as palm
                 boolean osCanceled = isOsCanceledFlagSet(event);
                 int liftedId = event.getPointerId(actionIdx);
 
@@ -1372,11 +1712,8 @@ public class SketchView extends View {
                 if (touchState == TOUCH_DRAW) {
                     if (currentTool == Tool.TEXT) {
                         if (draggingTextIndex >= 0) {
-                            if (!textMoved && !undoStack.isEmpty()) {
-                                undoStack.pop();
-                            } else if (textMoved) {
-                                notifyHistoryChanged();
-                            }
+                            if (!textMoved && !undoStack.isEmpty()) undoStack.pop();
+                            else if (textMoved) notifyHistoryChanged();
                             draggingTextIndex = -1;
                             textMoved = false;
                         } else if (activePointerId != MotionEvent.INVALID_POINTER_ID
@@ -1421,7 +1758,7 @@ public class SketchView extends View {
         }
     }
 
-    private void appendFreehandPoint(float sx, float sy) {
+    private void appendFreehandPoint(float sx, float sy, long eventTime) {
         float wx = toWorldX(sx);
         float wy = toWorldY(sy);
         float segScreenDist = (float) Math.hypot(sx - lastSampleScreenX, sy - lastSampleScreenY);
@@ -1437,6 +1774,7 @@ public class SketchView extends View {
             lastSampleScreenX = sx;
             lastSampleScreenY = sy;
             activeSamples.add(new PointF(wx, wy));
+            activePoints.add(new TimedPoint(wx, wy, eventTime));
         }
 
         currentX = wx;
@@ -1454,11 +1792,9 @@ public class SketchView extends View {
     }
 
     private void attemptHoldToSnap() {
-        if (touchState != TOUCH_DRAW
-                || currentTool != Tool.PEN
+        if (touchState != TOUCH_DRAW || currentTool != Tool.PEN
                 || activePointerId == MotionEvent.INVALID_POINTER_ID
-                || snappedTool != null
-                || activeScreenLength < holdMinStrokePx
+                || snappedTool != null || activeScreenLength < holdMinStrokePx
                 || activeSamples.size() < 6) {
             return;
         }
@@ -1469,15 +1805,12 @@ public class SketchView extends View {
         float dy = last.y - first.y;
         float chordLen = (float) Math.hypot(dx, dy);
 
-        // 1. Check straight Line
         float lineTolWorld = Math.max(dp(12f) / Math.max(0.25f, zoomScale), chordLen * 0.10f);
         if (chordLen > (dp(50f) / Math.max(0.25f, zoomScale))) {
             float maxPerp = 0f;
             for (PointF p : activeSamples) {
                 float perp = Math.abs(dy * p.x - dx * p.y + last.x * first.y - last.y * first.x) / chordLen;
-                if (perp > maxPerp) {
-                    maxPerp = perp;
-                }
+                if (perp > maxPerp) maxPerp = perp;
             }
             if (maxPerp <= lineTolWorld) {
                 snappedTool = Tool.LINE;
@@ -1491,11 +1824,8 @@ public class SketchView extends View {
             }
         }
 
-        // 2. Check closed / looped Circle / Oval
-        float minX = Float.MAX_VALUE;
-        float maxX = -Float.MAX_VALUE;
-        float minY = Float.MAX_VALUE;
-        float maxY = -Float.MAX_VALUE;
+        float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         for (PointF p : activeSamples) {
             if (p.x < minX) minX = p.x;
             if (p.x > maxX) maxX = p.x;
@@ -1531,15 +1861,11 @@ public class SketchView extends View {
     private int findTextLabelAt(float wx, float wy) {
         for (int i = strokes.size() - 1; i >= 0; i--) {
             Stroke s = strokes.get(i);
-            if (s.tool != Tool.TEXT || s.text == null) {
-                continue;
-            }
+            if (s.tool != Tool.TEXT || s.text == null) continue;
             computeTextBounds(s, tempRect);
             float pad = dp(12f) / Math.max(0.25f, zoomScale);
             tempRect.inset(-pad, -pad);
-            if (tempRect.contains(wx, wy)) {
-                return i;
-            }
+            if (tempRect.contains(wx, wy)) return i;
         }
         return -1;
     }
@@ -1548,6 +1874,7 @@ public class SketchView extends View {
         handler.removeCallbacks(holdSnapRunnable);
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         activePath = null;
+        activePoints.clear();
         activeSamples.clear();
         activeMoved = false;
         snappedTool = null;
@@ -1555,27 +1882,21 @@ public class SketchView extends View {
     }
 
     private void commitActiveStroke() {
-        if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
-            return;
-        }
+        if (activePointerId == MotionEvent.INVALID_POINTER_ID) return;
         handler.removeCallbacks(holdSnapRunnable);
 
         Stroke newStroke = null;
-        int inkColor = getCurrentInkColor();
+        int inkColor = currentInkColor;
 
         if (snappedTool == Tool.LINE || snappedTool == Tool.CIRCLE) {
-            newStroke = new Stroke(
-                    snappedTool,
-                    inkColor,
-                    getStrokeWidthPx(),
-                    null,
-                    snapStartX,
-                    snapStartY,
-                    snapEndX,
-                    snapEndY,
-                    false,
-                    null
-            );
+            newStroke = new Stroke(snappedTool, penEngine, highlighterEngine,
+                    inkColor, getStrokeWidthPx(), null, null,
+                    snapStartX, snapStartY, snapEndX, snapEndY, false, null);
+        } else if (isStraightHighlighter() && activeMoved) {
+            float[] snapped = snapOrthogonal(startX, startY, currentX, currentY);
+            newStroke = new Stroke(Tool.HIGHLIGHTER, penEngine, highlighterEngine,
+                    inkColor, getHighlighterWidthPx(), null, null,
+                    startX, startY, snapped[0], snapped[1], false, null);
         } else if (isFreehandTool(currentTool)) {
             float width;
             int color;
@@ -1590,30 +1911,24 @@ public class SketchView extends View {
                 color = inkColor;
             }
             if (!activeMoved || activePath == null) {
-                newStroke = new Stroke(currentTool, color, width, null,
-                        startX, startY, startX, startY, true, null);
+                newStroke = new Stroke(currentTool, penEngine, highlighterEngine,
+                        color, width, null,
+                        new ArrayList<>(activePoints), startX, startY, startX, startY, true, null);
             } else {
                 activePath.lineTo(currentX, currentY);
-                newStroke = new Stroke(currentTool, color, width, activePath,
-                        0f, 0f, 0f, 0f, false, null);
+                newStroke = new Stroke(currentTool, penEngine, highlighterEngine,
+                        color, width, activePath,
+                        new ArrayList<>(activePoints), 0f, 0f, 0f, 0f, false, null);
             }
         } else if (activeMoved && currentTool != Tool.TEXT && currentTool != Tool.HAND) {
-            newStroke = new Stroke(
-                    currentTool,
-                    inkColor,
-                    getStrokeWidthPx(),
-                    null,
-                    startX,
-                    startY,
-                    currentX,
-                    currentY,
-                    false,
-                    null
-            );
+            newStroke = new Stroke(currentTool, penEngine, highlighterEngine,
+                    inkColor, getStrokeWidthPx(), null, null,
+                    startX, startY, currentX, currentY, false, null);
         }
 
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         activePath = null;
+        activePoints.clear();
         activeSamples.clear();
         activeMoved = false;
         snappedTool = null;
@@ -1625,6 +1940,10 @@ public class SketchView extends View {
             notifyHistoryChanged();
         }
         invalidate();
+    }
+
+    private boolean isStraightHighlighter() {
+        return currentTool == Tool.HIGHLIGHTER && highlighterEngine == HighlighterEngine.STRAIGHT_UNDERLINE;
     }
 
     private void resetLiveIdentityTransform() {
@@ -1649,6 +1968,19 @@ public class SketchView extends View {
         return tool == Tool.PEN || tool == Tool.HIGHLIGHTER || tool == Tool.ERASER;
     }
 
+    private static boolean isVeryLightColor(int color) {
+        return (0.2126 * Color.red(color) + 0.7152 * Color.green(color) + 0.0722 * Color.blue(color)) > 200;
+    }
+
+    private static boolean isVeryDarkColor(int color) {
+        return (0.2126 * Color.red(color) + 0.7152 * Color.green(color) + 0.0722 * Color.blue(color)) < 65;
+    }
+
+    private static int scaleColorAlpha(int color, float scale) {
+        int a = Math.max(0, Math.min(255, Math.round(Color.alpha(color) * scale)));
+        return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color));
+    }
+
     private void pushUndoSnapshot() {
         undoStack.push(new ArrayList<>(strokes));
         while (undoStack.size() > MAX_UNDO_STEPS) {
@@ -1660,10 +1992,6 @@ public class SketchView extends View {
         if (historyChangeListener != null) {
             historyChangeListener.onHistoryChanged(!undoStack.isEmpty(), !redoStack.isEmpty());
         }
-    }
-
-    private static int applyAlpha(int color, int alpha) {
-        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
     }
 
     private static float clamp(float value, float min, float max) {
