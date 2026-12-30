@@ -103,6 +103,28 @@ public class SketchView extends View {
         }
     }
 
+    public enum LineStyle {
+        SOLID("Solid"),
+        LONG_DASH("Long Dash"),
+        SHORT_DASH("Short Dash"),
+        DOTTED("Dotted");
+
+        public final String label;
+
+        LineStyle(String label) {
+            this.label = label;
+        }
+
+        public static LineStyle fromName(String name) {
+            if (name != null) {
+                for (LineStyle ls : values()) {
+                    if (ls.name().equalsIgnoreCase(name)) return ls;
+                }
+            }
+            return SOLID;
+        }
+    }
+
     public enum HighlighterEngine {
         CHISEL("Chisel"),
         SOFT_ROUND("Round"),
@@ -255,6 +277,7 @@ public class SketchView extends View {
         final String fontStyleId;
         final boolean bold;
         final boolean italic;
+        LineStyle lineStyle = LineStyle.SOLID;
 
         Stroke(Tool tool, PenEngine penEngine, HighlighterEngine highlighterEngine,
                int color, float strokeWidth, Path path, List<TimedPoint> points,
@@ -300,9 +323,11 @@ public class SketchView extends View {
             } else if (path != null) {
                 pathCopy = new Path(path);
             }
-            return new Stroke(tool, penEngine, highlighterEngine, color, strokeWidth,
+            Stroke out = new Stroke(tool, penEngine, highlighterEngine, color, strokeWidth,
                     pathCopy, ptsCopy, startX, startY, endX, endY, isDot, text,
                     fontStyleId, bold, italic);
+            out.lineStyle = this.lineStyle;
+            return out;
         }
     }
 
@@ -491,6 +516,8 @@ public class SketchView extends View {
     private BubblePrefs.BoardPattern boardPattern = BubblePrefs.BoardPattern.DOTS;
     private Tool currentTool = Tool.PEN;
     private PenEngine penEngine = PenEngine.BALLPOINT;
+    private LineStyle currentLineStyle = LineStyle.SOLID;
+    private boolean straightenLines = false;
     private HighlighterEngine highlighterEngine = HighlighterEngine.CHISEL;
     private EraserMode eraserMode = EraserMode.AREA;
     private float eraserSizeDp = BubblePrefs.DEFAULT_ERASER_DP;
@@ -986,6 +1013,15 @@ public class SketchView extends View {
         invalidate();
     }
     public PenEngine getPenEngine() { return penEngine; }
+    public void setLineStyle(LineStyle style) {
+        this.currentLineStyle = (style != null) ? style : LineStyle.SOLID;
+        invalidate();
+    }
+    public LineStyle getLineStyle() { return currentLineStyle; }
+    public void setStraightenLines(boolean straighten) {
+        this.straightenLines = straighten;
+    }
+    public boolean isStraightenLines() { return straightenLines; }
     public void setHighlighterEngine(HighlighterEngine engine) {
         this.highlighterEngine = (engine != null) ? engine : HighlighterEngine.CHISEL;
         invalidate();
@@ -1715,6 +1751,9 @@ public class SketchView extends View {
                 o.put("tool", s.tool.name());
                 o.put("penEngine", s.penEngine.name());
                 o.put("highlighterEngine", s.highlighterEngine.name());
+                if (s.lineStyle != null && s.lineStyle != LineStyle.SOLID) {
+                    o.put("lineStyle", s.lineStyle.name());
+                }
                 o.put("color", s.color);
                 o.put("width", s.strokeWidth);
                 o.put("sx", s.startX);
@@ -1811,8 +1850,10 @@ public class SketchView extends View {
                         }
                         path = buildSmoothPath(points);
                     }
-                    strokes.add(new Stroke(tool, pe, he, color, width, path, points,
-                            sx, sy, ex, ey, isDot, text, fontStyleId, bold, italic));
+                    Stroke loaded = new Stroke(tool, pe, he, color, width, path, points,
+                            sx, sy, ex, ey, isDot, text, fontStyleId, bold, italic);
+                    loaded.lineStyle = LineStyle.fromName(o.optString("lineStyle", LineStyle.SOLID.name()));
+                    strokes.add(loaded);
                 }
             }
             JSONArray stArr = root.optJSONArray("stickers");
@@ -2491,7 +2532,7 @@ public class SketchView extends View {
         switch (stroke.tool) {
             case PEN:
             case INK_TO_TEXT:
-                drawPenStroke(canvas, stroke.penEngine, stroke.color, stroke.strokeWidth,
+                drawPenStroke(canvas, stroke.penEngine, stroke.lineStyle, stroke.color, stroke.strokeWidth,
                         stroke.path, stroke.points, stroke.startX, stroke.startY, stroke.isDot);
                 break;
 
@@ -2516,7 +2557,9 @@ public class SketchView extends View {
                 drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(stroke.color);
                 drawPaint.setStrokeWidth(stroke.strokeWidth);
+                drawPaint.setPathEffect(pathEffectForLineStyle(stroke.lineStyle, stroke.strokeWidth));
                 canvas.drawLine(stroke.startX, stroke.startY, stroke.endX, stroke.endY, drawPaint);
+                drawPaint.setPathEffect(null);
                 break;
 
             case ARROW:
@@ -2593,7 +2636,22 @@ public class SketchView extends View {
         return shader;
     }
 
-    private void drawPenStroke(Canvas canvas, PenEngine engine, int color, float width,
+    private DashPathEffect pathEffectForLineStyle(LineStyle lineStyle, float width) {
+        if (lineStyle == null || lineStyle == LineStyle.SOLID) return null;
+        float w = Math.max(dp(1.5f), width);
+        switch (lineStyle) {
+            case LONG_DASH:
+                return new DashPathEffect(new float[] { w * 4.5f, w * 2.2f }, 0f);
+            case SHORT_DASH:
+                return new DashPathEffect(new float[] { w * 2.0f, w * 1.8f }, 0f);
+            case DOTTED:
+                return new DashPathEffect(new float[] { Math.max(1f, w * 0.15f), w * 2.1f }, 0f);
+            default:
+                return null;
+        }
+    }
+
+    private void drawPenStroke(Canvas canvas, PenEngine engine, LineStyle lineStyle, int color, float width,
                                Path path, List<TimedPoint> points,
                                float sx, float sy, boolean isDot) {
         if (isDot) {
@@ -2610,12 +2668,32 @@ public class SketchView extends View {
         }
 
         if (engine == PenEngine.FOUNTAIN && points != null && points.size() >= 2) {
-            drawVariableRibbon(canvas, points, color, false);
+            if (lineStyle != null && lineStyle != LineStyle.SOLID && path != null) {
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
+                drawPaint.setStrokeJoin(Paint.Join.ROUND);
+                drawPaint.setColor(color);
+                drawPaint.setStrokeWidth(width);
+                drawPaint.setPathEffect(pathEffectForLineStyle(lineStyle, width));
+                canvas.drawPath(path, drawPaint);
+                drawPaint.setPathEffect(null);
+            } else {
+                drawVariableRibbon(canvas, points, color, false);
+            }
             return;
         }
 
         if (engine == PenEngine.BRUSH && points != null && points.size() >= 2) {
-            drawVariableRibbon(canvas, points, color, true);
+            if (lineStyle != null && lineStyle != LineStyle.SOLID && path != null) {
+                drawPaint.setStrokeCap(Paint.Cap.ROUND);
+                drawPaint.setStrokeJoin(Paint.Join.ROUND);
+                drawPaint.setColor(color);
+                drawPaint.setStrokeWidth(width * 1.15f);
+                drawPaint.setPathEffect(pathEffectForLineStyle(lineStyle, width * 1.15f));
+                canvas.drawPath(path, drawPaint);
+                drawPaint.setPathEffect(null);
+            } else {
+                drawVariableRibbon(canvas, points, color, true);
+            }
             return;
         }
 
@@ -2632,18 +2710,22 @@ public class SketchView extends View {
                 float speed = dist / dt;
                 avgAlpha = clamp(195f - speed * 52f, 115f, 195f);
             }
+            DashPathEffect pEff = pathEffectForLineStyle(lineStyle, width);
             pencilPaint.setShader(getGraphiteShader(color));
             pencilPaint.setAlpha(Math.round(avgAlpha * (Color.alpha(color) / 255f)));
             pencilPaint.setStrokeWidth(width * 1.15f);
+            pencilPaint.setPathEffect(pEff);
             canvas.drawPath(path, pencilPaint);
+            pencilPaint.setPathEffect(null);
             pencilPaint.setShader(null);
 
-            drawPaint.setPathEffect(null);
+            drawPaint.setPathEffect(pEff);
             drawPaint.setStrokeCap(Paint.Cap.ROUND);
             drawPaint.setStrokeJoin(Paint.Join.ROUND);
             drawPaint.setColor(scaleColorAlpha(color, 0.22f));
             drawPaint.setStrokeWidth(width * 1.55f);
             canvas.drawPath(path, drawPaint);
+            drawPaint.setPathEffect(null);
             return;
         }
 
@@ -2652,32 +2734,36 @@ public class SketchView extends View {
             drawPaint.setStrokeJoin(Paint.Join.ROUND);
             drawPaint.setColor(color);
             drawPaint.setStrokeWidth(width);
-            float dash = Math.max(dp(6f), width * 2.4f);
-            float gap = Math.max(dp(5f), width * 1.9f);
-            drawPaint.setPathEffect(new DashPathEffect(new float[] { dash, gap }, 0f));
+            DashPathEffect eff = (lineStyle != null && lineStyle != LineStyle.SOLID)
+                    ? pathEffectForLineStyle(lineStyle, width)
+                    : new DashPathEffect(new float[] { Math.max(dp(6f), width * 2.4f), Math.max(dp(5f), width * 1.9f) }, 0f);
+            drawPaint.setPathEffect(eff);
             canvas.drawPath(path, drawPaint);
             drawPaint.setPathEffect(null);
             return;
         }
 
         if (engine == PenEngine.FINELINER) {
-            drawPaint.setPathEffect(null);
-            drawPaint.setStrokeCap(Paint.Cap.BUTT);
+            DashPathEffect eff = pathEffectForLineStyle(lineStyle, width);
+            drawPaint.setPathEffect(eff);
+            drawPaint.setStrokeCap(eff != null ? Paint.Cap.ROUND : Paint.Cap.BUTT);
             drawPaint.setStrokeJoin(Paint.Join.MITER);
             drawPaint.setColor(color | 0xFF000000);
             drawPaint.setStrokeWidth(Math.max(1.5f, width * 0.85f));
             canvas.drawPath(path, drawPaint);
+            drawPaint.setPathEffect(null);
             drawPaint.setStrokeJoin(Paint.Join.ROUND);
             return;
         }
 
         // BALLPOINT (0.5mm gel/ballpoint: dense alpha 235, crisp rounded caps)
-        drawPaint.setPathEffect(null);
+        drawPaint.setPathEffect(pathEffectForLineStyle(lineStyle, width));
         drawPaint.setStrokeCap(Paint.Cap.ROUND);
         drawPaint.setStrokeJoin(Paint.Join.ROUND);
         drawPaint.setColor(scaleColorAlpha(color, 235f / 255f));
         drawPaint.setStrokeWidth(width);
         canvas.drawPath(path, drawPaint);
+        drawPaint.setPathEffect(null);
     }
 
     /**
@@ -2830,8 +2916,17 @@ public class SketchView extends View {
         switch (currentTool) {
             case PEN:
             case INK_TO_TEXT:
-                drawPenStroke(canvas, penEngine, penColor, width,
-                        activePath, activePoints, startX, startY, !activeMoved);
+                if (straightenLines && currentTool == Tool.PEN && activeMoved) {
+                    drawPaint.setStrokeCap(Paint.Cap.ROUND);
+                    drawPaint.setColor(penColor);
+                    drawPaint.setStrokeWidth(width);
+                    drawPaint.setPathEffect(pathEffectForLineStyle(currentLineStyle, width));
+                    canvas.drawLine(startX, startY, currentX, currentY, drawPaint);
+                    drawPaint.setPathEffect(null);
+                } else {
+                    drawPenStroke(canvas, penEngine, currentLineStyle, penColor, width,
+                            activePath, activePoints, startX, startY, !activeMoved);
+                }
                 break;
 
             case HIGHLIGHTER: {
@@ -2866,7 +2961,9 @@ public class SketchView extends View {
                 drawPaint.setStrokeCap(Paint.Cap.ROUND);
                 drawPaint.setColor(penColor);
                 drawPaint.setStrokeWidth(width);
+                drawPaint.setPathEffect(pathEffectForLineStyle(currentLineStyle, width));
                 canvas.drawLine(startX, startY, currentX, currentY, drawPaint);
+                drawPaint.setPathEffect(null);
                 break;
 
             case ARROW:
@@ -3877,6 +3974,10 @@ public class SketchView extends View {
             newStroke = new Stroke(snappedTool, penEngine, highlighterEngine,
                     inkColor, getStrokeWidthPx(), null, null,
                     snapStartX, snapStartY, snapEndX, snapEndY, false, null);
+        } else if (straightenLines && currentTool == Tool.PEN && activeMoved) {
+            newStroke = new Stroke(Tool.LINE, penEngine, highlighterEngine,
+                    inkColor, getStrokeWidthPx(), null, null,
+                    startX, startY, currentX, currentY, false, null);
         } else if (isStraightHighlighter() && activeMoved) {
             float[] snapped = snapOrthogonal(startX, startY, currentX, currentY);
             newStroke = new Stroke(Tool.HIGHLIGHTER, penEngine, highlighterEngine,
@@ -3909,6 +4010,10 @@ public class SketchView extends View {
             newStroke = new Stroke(currentTool, penEngine, highlighterEngine,
                     inkColor, getStrokeWidthPx(), null, null,
                     startX, startY, currentX, currentY, false, null);
+        }
+
+        if (newStroke != null && (newStroke.tool == Tool.PEN || newStroke.tool == Tool.LINE)) {
+            newStroke.lineStyle = currentLineStyle;
         }
 
         activePointerId = MotionEvent.INVALID_POINTER_ID;

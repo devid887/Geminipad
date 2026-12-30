@@ -201,7 +201,8 @@ public class PdfAnnotatorActivity extends Activity {
     private boolean fullscreenEnabled = false;
     private FrameLayout stageRef;
     private StudioToolbarView studioToolbar;
-    private PenStudioPopover penStudioPopover;
+    private PenStudioCard penStudioPopover;
+    private FrameLayout dockSlot;
     private LinearLayout moreMenu;
 
     @Override
@@ -523,6 +524,8 @@ public class PdfAnnotatorActivity extends Activity {
         sketchView.setPenOpacityPercent(prefs.getPenOpacityPercent(initPen.name()));
         sketchView.setHighlighterSizeDp(prefs.getHighlighterSizeDp(initHl.name()));
         sketchView.setHighlighterOpacityPercent(prefs.getHighlighterOpacityPercent(initHl.name()));
+        sketchView.setLineStyle(SketchView.LineStyle.fromName(prefs.getLineStyleName()));
+        sketchView.setStraightenLines(prefs.isStraightenLines());
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setInkColor(readingMode == SmartDarkFilter.Mode.SMART_DARK ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
@@ -585,15 +588,18 @@ public class PdfAnnotatorActivity extends Activity {
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.END);
-        cp.setMargins(0, 0, dp(16), dp(82));
+        cp.setMargins(0, 0, dp(16), dp(16));
         stage.addView(convertNowPill, cp);
 
-        penStudioPopover = new PenStudioPopover(this, palette, prefs, new PenStudioPopover.OnStyleChangedListener() {
+        penStudioPopover = new PenStudioCard(this, palette, prefs, new PenStudioCard.Listener() {
             @Override
-            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct) {
+            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct,
+                                     SketchView.LineStyle lineStyle, boolean straighten) {
                 sketchView.setPenEngine(engine);
                 sketchView.setPenSizeDp(sizeDp);
                 sketchView.setPenOpacityPercent(opacityPct);
+                sketchView.setLineStyle(lineStyle);
+                sketchView.setStraightenLines(straighten);
                 refreshToolbarState();
             }
 
@@ -604,13 +610,36 @@ public class PdfAnnotatorActivity extends Activity {
                 sketchView.setHighlighterOpacityPercent(opacityPct);
                 refreshToolbarState();
             }
+
+            @Override
+            public void onColorSelected(int argbColor) {
+                sketchView.setInkColor(argbColor);
+                updateColorDot();
+            }
+
+            @Override
+            public void onRequestFullColorPicker() {
+                colorStudioRecolorsSelection = false;
+                togglePopover(colorStudio);
+            }
+
+            @Override
+            public void onFavoriteApplied(BubblePrefs.FavoritePen fav) {
+                applyFavoritePenPreset(fav);
+                closePopovers();
+            }
+
+            @Override
+            public void onCloseRequested() {
+                penStudioPopover.setVisibility(View.GONE);
+            }
         });
         penStudioPopover.setVisibility(View.GONE);
         FrameLayout.LayoutParams pspLp = new FrameLayout.LayoutParams(
-                Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                Math.min(dp(344), getResources().getDisplayMetrics().widthPixels - dp(24)),
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        pspLp.setMargins(dp(16), dp(12), dp(16), dp(82));
+        pspLp.setMargins(dp(12), dp(12), dp(12), dp(12));
         stage.addView(penStudioPopover, pspLp);
 
         colorStudio = new ColorStudioView(this, prefs, palette, sketchView.getCurrentInkColor(), col -> {
@@ -681,7 +710,7 @@ public class PdfAnnotatorActivity extends Activity {
         FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        sdLp.setMargins(dp(14), 0, dp(14), dp(82));
+        sdLp.setMargins(dp(12), 0, dp(12), dp(12));
         stage.addView(stickerDrawer, sdLp);
 
         textPromptBar = buildTextPromptBar();
@@ -698,19 +727,22 @@ public class PdfAnnotatorActivity extends Activity {
         FrameLayout.LayoutParams oLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        oLp.setMargins(dp(16), 0, dp(16), dp(82));
+        oLp.setMargins(dp(14), 0, dp(14), dp(12));
         stage.addView(ocrBar, oLp);
-
-        // Movable, snap-to-edge Floating Studio Pill Toolbar
-        studioToolbar = buildFloatingStudioPill();
-        stage.addView(studioToolbar, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-        studioToolbar.applyParentGravityAndMargins(false);
-        positionPopoversForEdge(studioToolbar.getCurrentEdge());
 
         column.addView(stage, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        dockSlot = new FrameLayout(this);
+        dockSlot.setElevation(dp(26));
+        column.addView(dockSlot, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Slim Docked-by-Default Studio Toolbar with optional Floating Pill Mode
+        studioToolbar = buildFloatingStudioPill();
+        attachToolbarForCurrentMode();
+        positionPopoversForEdge(studioToolbar.getCurrentEdge());
+
         root.addView(column);
 
         // Subtle semi-transparent Exit Full-Screen pill (alpha 0.65)
@@ -741,12 +773,66 @@ public class PdfAnnotatorActivity extends Activity {
         return root;
     }
 
+    private void attachToolbarForCurrentMode() {
+        if (studioToolbar == null || dockSlot == null || stageRef == null) return;
+        if (studioToolbar.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) studioToolbar.getParent()).removeView(studioToolbar);
+        }
+        if (studioToolbar.isFloatingMode()) {
+            dockSlot.setVisibility(View.GONE);
+            stageRef.addView(studioToolbar, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+            studioToolbar.applyParentGravityAndMargins(false);
+        } else {
+            dockSlot.setVisibility(View.VISIBLE);
+            dockSlot.addView(studioToolbar, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM));
+            studioToolbar.applyParentGravityAndMargins(false);
+        }
+        positionPopoversForEdge(studioToolbar.getCurrentEdge());
+    }
+
+    private void applyFavoritePenPreset(BubblePrefs.FavoritePen fp) {
+        if (fp == null) return;
+        readMode = false;
+        if (fp.isHighlighter) {
+            SketchView.HighlighterEngine he = SketchView.HighlighterEngine.fromName(fp.engineName);
+            prefs.setHighlighterEngineName(he.name());
+            prefs.setHighlighterSizeDp(he.name(), fp.sizeDp);
+            prefs.setHighlighterOpacityPercent(he.name(), fp.opacityPct);
+            sketchView.setHighlighterEngine(he);
+            sketchView.setHighlighterSizeDp(fp.sizeDp);
+            sketchView.setHighlighterOpacityPercent(fp.opacityPct);
+            sketchView.setInkColor(fp.color);
+            sketchView.setTool(SketchView.Tool.HIGHLIGHTER);
+        } else {
+            SketchView.PenEngine pe = SketchView.PenEngine.fromName(fp.engineName);
+            SketchView.LineStyle ls = SketchView.LineStyle.fromName(fp.lineStyle);
+            prefs.setPenEngineName(pe.name());
+            prefs.setPenSizeDp(pe.name(), fp.sizeDp);
+            prefs.setPenOpacityPercent(pe.name(), fp.opacityPct);
+            prefs.setLineStyleName(ls.name());
+            prefs.setStraightenLines(fp.straightenLines);
+            sketchView.setPenEngine(pe);
+            sketchView.setPenSizeDp(fp.sizeDp);
+            sketchView.setPenOpacityPercent(fp.opacityPct);
+            sketchView.setLineStyle(ls);
+            sketchView.setStraightenLines(fp.straightenLines);
+            sketchView.setInkColor(fp.color);
+            sketchView.setTool(SketchView.Tool.PEN);
+        }
+        refreshToolbarState();
+    }
+
     private StudioToolbarView buildFloatingStudioPill() {
         StudioToolbarView pill = new StudioToolbarView(this, palette, prefs, new StudioToolbarView.OnActionListener() {
             @Override
             public void onPenClicked(View anchor, boolean wasActive) {
                 if (!readMode && wasActive) {
-                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor(),
+                            sketchView.getLineStyle(), sketchView.isStraightenLines());
                     togglePopover(penStudioPopover);
                 } else {
                     selectAnnotateTool(SketchView.Tool.PEN, null);
@@ -793,11 +879,25 @@ public class PdfAnnotatorActivity extends Activity {
             }
 
             @Override
+            public void onQuickColorSelected(int slot, int color) {
+                sketchView.setInkColor(color);
+                if (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE) {
+                    penStudioPopover.updateInkColor(color);
+                }
+            }
+
+            @Override
+            public void onFavoriteApplied(BubblePrefs.FavoritePen fav) {
+                applyFavoritePenPreset(fav);
+            }
+
+            @Override
             public void onSizeDotClicked(View anchor) {
                 if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
                     penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
                 } else {
-                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor(),
+                            sketchView.getLineStyle(), sketchView.isStraightenLines());
                 }
                 togglePopover(penStudioPopover);
             }
@@ -851,6 +951,11 @@ public class PdfAnnotatorActivity extends Activity {
             }
 
             @Override
+            public void onFloatingChanged(boolean floating) {
+                attachToolbarForCurrentMode();
+            }
+
+            @Override
             public void onEdgeChanged(BubblePrefs.DockEdge newEdge) {
                 positionPopoversForEdge(newEdge);
             }
@@ -881,6 +986,17 @@ public class PdfAnnotatorActivity extends Activity {
             closePopovers();
         });
         r1.addView(wrPill, gap(6));
+
+        TextView floatPill = makePill(
+                studioToolbar != null && studioToolbar.isFloatingMode() ? "Dock Toolbar" : "Float Toolbar",
+                studioToolbar != null && studioToolbar.isFloatingMode());
+        floatPill.setOnClickListener(v -> {
+            closePopovers();
+            if (studioToolbar != null) {
+                studioToolbar.setFloatingMode(!studioToolbar.isFloatingMode());
+            }
+        });
+        r1.addView(floatPill, gap(6));
 
         TextView ulPill = makePill("Straight Underline",
                 !readMode && sketchView.getTool() == SketchView.Tool.HIGHLIGHTER
@@ -938,12 +1054,13 @@ public class PdfAnnotatorActivity extends Activity {
 
     private void positionPopoversForEdge(BubblePrefs.DockEdge edge) {
         if (stageRef == null) return;
-        int bottomM = (edge == BubblePrefs.DockEdge.BOTTOM) ? dp(82) : dp(16);
-        int topM = (edge == BubblePrefs.DockEdge.TOP) ? dp(126) : dp(16);
-        int grav = (edge == BubblePrefs.DockEdge.TOP)
+        boolean floating = studioToolbar != null && studioToolbar.isFloatingMode();
+        int bottomM = floating ? ((edge == BubblePrefs.DockEdge.BOTTOM) ? dp(82) : dp(16)) : dp(12);
+        int topM = (floating && edge == BubblePrefs.DockEdge.TOP) ? dp(126) : dp(12);
+        int grav = (floating && edge == BubblePrefs.DockEdge.TOP)
                 ? (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
                 : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        View[] pops = new View[] { penStudioPopover, penMenu, inkToTextMenu, marginsMenu, eraserMenu, moreMenu, colorStudio, ocrBar };
+        View[] pops = new View[] { penStudioPopover, penMenu, inkToTextMenu, marginsMenu, eraserMenu, moreMenu, colorStudio, ocrBar, stickerDrawer };
         for (View p : pops) {
             if (p != null && p.getLayoutParams() instanceof FrameLayout.LayoutParams) {
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) p.getLayoutParams();
@@ -2824,7 +2941,7 @@ public class PdfAnnotatorActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        lp.bottomMargin = dp(82);
+        lp.bottomMargin = dp(12);
         return lp;
     }
 

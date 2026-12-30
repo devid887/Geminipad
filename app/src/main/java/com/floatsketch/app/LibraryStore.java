@@ -39,19 +39,44 @@ public final class LibraryStore {
     private static final String PDFS_DIR = "pdfs";
     private static final String PDF_INDEX_FILE = "index.json";
 
+    public static final String[] SUBJECTS = new String[] {
+            "General", "Physics", "Chemistry", "Math", "Biology"
+    };
+
+    public static final String[] SPINE_COLORS = new String[] {
+            "#4B6B56", // Sage
+            "#A65D3F", // Terracotta
+            "#765A40", // Khaki
+            "#4C5B6E", // Slate
+            "#342617"  // Espresso
+    };
+
+    public static final String[] SPINE_NAMES = new String[] {
+            "Sage", "Terracotta", "Khaki", "Slate", "Espresso"
+    };
+
     public static final class NotebookMeta {
         public final String id;
         public final String title;
         public final int pageCount;
         public final long updatedAt;
         public final File thumbFile;
+        public final String subject;
+        public final String spineColorHex;
+        public final boolean pinned;
+        public final String snippet;
 
-        NotebookMeta(String id, String title, int pageCount, long updatedAt, File thumbFile) {
+        NotebookMeta(String id, String title, int pageCount, long updatedAt, File thumbFile,
+                     String subject, String spineColorHex, boolean pinned, String snippet) {
             this.id = id;
             this.title = title;
             this.pageCount = pageCount;
             this.updatedAt = updatedAt;
             this.thumbFile = thumbFile;
+            this.subject = (subject != null && !subject.isEmpty()) ? subject : "General";
+            this.spineColorHex = (spineColorHex != null && !spineColorHex.isEmpty()) ? spineColorHex : "#765A40";
+            this.pinned = pinned;
+            this.snippet = (snippet != null) ? snippet : "";
         }
     }
 
@@ -109,6 +134,9 @@ public final class LibraryStore {
         public float cropTop;
         public float cropRight;
         public float cropBottom;
+        public String subject;
+        public String spineColorHex;
+        public boolean pinned;
         public long updatedAt;
 
         public PdfEntry(String id, String title, String localPath, String coverPath,
@@ -134,6 +162,9 @@ public final class LibraryStore {
             this.cropTop = 0f;
             this.cropRight = 1f;
             this.cropBottom = 1f;
+            this.subject = "General";
+            this.spineColorHex = "#4C5B6E";
+            this.pinned = false;
             this.updatedAt = updatedAt;
         }
 
@@ -170,6 +201,9 @@ public final class LibraryStore {
                 o.put("cropTop", cropTop);
                 o.put("cropRight", cropRight);
                 o.put("cropBottom", cropBottom);
+                o.put("subject", subject != null ? subject : "General");
+                o.put("spineColorHex", spineColorHex != null ? spineColorHex : "#4C5B6E");
+                o.put("pinned", pinned);
                 o.put("updatedAt", updatedAt);
                 JSONArray bmArr = new JSONArray();
                 for (Integer bm : bookmarks) {
@@ -223,6 +257,9 @@ public final class LibraryStore {
             e.cropTop = (float) Math.max(0.0, Math.min(0.45, o.optDouble("cropTop", 0.0)));
             e.cropRight = (float) Math.max(0.55, Math.min(1.0, o.optDouble("cropRight", 1.0)));
             e.cropBottom = (float) Math.max(0.55, Math.min(1.0, o.optDouble("cropBottom", 1.0)));
+            e.subject = o.optString("subject", "General");
+            e.spineColorHex = o.optString("spineColorHex", "#4C5B6E");
+            e.pinned = o.optBoolean("pinned", false);
             return e;
         }
     }
@@ -278,13 +315,34 @@ public final class LibraryStore {
                 JSONArray pages = obj.optJSONArray("pages");
                 int pageCount = Math.max(1, pages != null ? pages.length() : 1);
                 long updatedAt = obj.optLong("updatedAt", jsonFile.lastModified());
+                String subject = obj.optString("subject", "General");
+                String spineColor = obj.optString("spineColorHex", "#765A40");
+                boolean pinned = obj.optBoolean("pinned", false);
+                String snippet = extractSnippet(pages);
                 File thumb = new File(dir, "thumb.png");
-                results.add(new NotebookMeta(id, title, pageCount, updatedAt, thumb.exists() ? thumb : null));
+                results.add(new NotebookMeta(id, title, pageCount, updatedAt,
+                        thumb.exists() ? thumb : null, subject, spineColor, pinned, snippet));
             } catch (JSONException | IOException ignored) {
             }
         }
         Collections.sort(results, Comparator.comparingLong((NotebookMeta m) -> m.updatedAt).reversed());
         return results;
+    }
+
+    private static String extractSnippet(JSONArray pages) {
+        if (pages == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < pages.length() && sb.length() < 120; i++) {
+            JSONObject p = pages.optJSONObject(i);
+            if (p == null) continue;
+            String pt = p.optString("pageText", "").trim();
+            if (!pt.isEmpty()) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(pt.replace('\n', ' '));
+            }
+        }
+        String out = sb.toString().trim();
+        return out.length() > 140 ? out.substring(0, 140) + "…" : out;
     }
 
     public static synchronized JSONObject loadNotebook(Context context, String id) {
@@ -302,11 +360,15 @@ public final class LibraryStore {
                                                  JSONArray pagesArray, Bitmap thumbBitmap) {
         if (id == null || id.isEmpty() || pagesArray == null) return;
         File dir = getNotebookDir(context, id);
+        JSONObject existing = loadNotebook(context, id);
         JSONObject root = new JSONObject();
         try {
             root.put("id", id);
             root.put("title", (title != null && !title.trim().isEmpty()) ? title.trim() : "Untitled Note");
             root.put("updatedAt", System.currentTimeMillis());
+            root.put("subject", existing != null ? existing.optString("subject", "General") : "General");
+            root.put("spineColorHex", existing != null ? existing.optString("spineColorHex", "#765A40") : "#765A40");
+            root.put("pinned", existing != null && existing.optBoolean("pinned", false));
             root.put("pages", pagesArray);
             writeFileTextAtomic(new File(dir, "notebook.json"), root.toString());
         } catch (JSONException | IOException ignored) {
@@ -317,6 +379,19 @@ public final class LibraryStore {
                 thumbBitmap.compress(Bitmap.CompressFormat.PNG, 85, fos);
             } catch (IOException ignored) {
             }
+        }
+    }
+
+    public static synchronized void updateNotebookMeta(Context context, String id,
+                                                       String subject, String spineColorHex, boolean pinned) {
+        JSONObject existing = loadNotebook(context, id);
+        if (existing == null) return;
+        try {
+            existing.put("subject", (subject != null && !subject.isEmpty()) ? subject : "General");
+            existing.put("spineColorHex", (spineColorHex != null && !spineColorHex.isEmpty()) ? spineColorHex : "#765A40");
+            existing.put("pinned", pinned);
+            writeFileTextAtomic(new File(getNotebookDir(context, id), "notebook.json"), existing.toString());
+        } catch (JSONException | IOException ignored) {
         }
     }
 
@@ -484,6 +559,16 @@ public final class LibraryStore {
             if (safe.isEmpty()) safe = "PDF Document";
         }
         e.title = safe;
+        savePdfEntry(context, e);
+    }
+
+    public static synchronized void updatePdfMeta(Context context, String id,
+                                                  String subject, String spineColorHex, boolean pinned) {
+        PdfEntry e = getPdfEntry(context, id);
+        if (e == null) return;
+        e.subject = (subject != null && !subject.isEmpty()) ? subject : "General";
+        e.spineColorHex = (spineColorHex != null && !spineColorHex.isEmpty()) ? spineColorHex : "#4C5B6E";
+        e.pinned = pinned;
         savePdfEntry(context, e);
     }
 

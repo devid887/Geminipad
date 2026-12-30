@@ -178,7 +178,7 @@ public class OverlayService extends Service {
     private LinearLayout shapesPopover;
     private LinearLayout boardsPopover;
     private LinearLayout stylePopover;
-    private PenStudioPopover penStudioPopover;
+    private PenStudioCard penStudioPopover;
     private ColorStudioView colorStudio;
     private boolean dockAtPrimaryEdge = true; // top (horizontal) or right (vertical)
     private boolean verticalDock = false;
@@ -1058,6 +1058,8 @@ public class OverlayService extends Service {
         sketchView.setPenOpacityPercent(prefs.getPenOpacityPercent(initPen.name()));
         sketchView.setHighlighterSizeDp(prefs.getHighlighterSizeDp(initHl.name()));
         sketchView.setHighlighterOpacityPercent(prefs.getHighlighterOpacityPercent(initHl.name()));
+        sketchView.setLineStyle(SketchView.LineStyle.fromName(prefs.getLineStyleName()));
+        sketchView.setStraightenLines(prefs.isStraightenLines());
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setDefaultTextStyle(
@@ -1165,12 +1167,15 @@ public class OverlayService extends Service {
         dockContainer.setElevation(dp(26));
 
         dockPill = buildEspressoDock();
-        penStudioPopover = new PenStudioPopover(this, palette, prefs, new PenStudioPopover.OnStyleChangedListener() {
+        penStudioPopover = new PenStudioCard(this, palette, prefs, new PenStudioCard.Listener() {
             @Override
-            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct) {
+            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct,
+                                     SketchView.LineStyle lineStyle, boolean straighten) {
                 sketchView.setPenEngine(engine);
                 sketchView.setPenSizeDp(sizeDp);
                 sketchView.setPenOpacityPercent(opacityPct);
+                sketchView.setLineStyle(lineStyle);
+                sketchView.setStraightenLines(straighten);
                 refreshStylePopoverUi();
                 refreshEngineMenusUi();
             }
@@ -1182,6 +1187,57 @@ public class OverlayService extends Service {
                 sketchView.setHighlighterOpacityPercent(opacityPct);
                 refreshStylePopoverUi();
                 refreshEngineMenusUi();
+            }
+
+            @Override
+            public void onColorSelected(int argbColor) {
+                sketchView.setInkColor(argbColor);
+                refreshStylePopoverUi();
+            }
+
+            @Override
+            public void onRequestFullColorPicker() {
+                colorStudioRecolorsSelection = false;
+                togglePopover(stylePopover);
+            }
+
+            @Override
+            public void onFavoriteApplied(BubblePrefs.FavoritePen fav) {
+                if (fav == null) return;
+                if (fav.isHighlighter) {
+                    SketchView.HighlighterEngine he = SketchView.HighlighterEngine.fromName(fav.engineName);
+                    prefs.setHighlighterEngineName(he.name());
+                    prefs.setHighlighterSizeDp(he.name(), fav.sizeDp);
+                    prefs.setHighlighterOpacityPercent(he.name(), fav.opacityPct);
+                    sketchView.setHighlighterEngine(he);
+                    sketchView.setHighlighterSizeDp(fav.sizeDp);
+                    sketchView.setHighlighterOpacityPercent(fav.opacityPct);
+                    sketchView.setInkColor(fav.color);
+                    selectTool(SketchView.Tool.HIGHLIGHTER);
+                } else {
+                    SketchView.PenEngine pe = SketchView.PenEngine.fromName(fav.engineName);
+                    SketchView.LineStyle ls = SketchView.LineStyle.fromName(fav.lineStyle);
+                    prefs.setPenEngineName(pe.name());
+                    prefs.setPenSizeDp(pe.name(), fav.sizeDp);
+                    prefs.setPenOpacityPercent(pe.name(), fav.opacityPct);
+                    prefs.setLineStyleName(ls.name());
+                    prefs.setStraightenLines(fav.straightenLines);
+                    sketchView.setPenEngine(pe);
+                    sketchView.setPenSizeDp(fav.sizeDp);
+                    sketchView.setPenOpacityPercent(fav.opacityPct);
+                    sketchView.setLineStyle(ls);
+                    sketchView.setStraightenLines(fav.straightenLines);
+                    sketchView.setInkColor(fav.color);
+                    selectTool(SketchView.Tool.PEN);
+                }
+                refreshStylePopoverUi();
+                refreshEngineMenusUi();
+                closePopovers();
+            }
+
+            @Override
+            public void onCloseRequested() {
+                penStudioPopover.setVisibility(View.GONE);
             }
         });
         penPopover = buildPenPopover();
@@ -1795,7 +1851,7 @@ public class OverlayService extends Service {
         penBtn = makeGlyph(IconGlyphView.Glyph.PEN, "Pen (tap again for size & nibs)", 34);
         penBtn.setOnClickListener(v -> {
             if (sketchView.getTool() == SketchView.Tool.PEN) {
-                penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor(), sketchView.getLineStyle(), sketchView.isStraightenLines());
                 togglePopover(penStudioPopover);
             } else {
                 closePopovers();
@@ -1804,7 +1860,7 @@ public class OverlayService extends Service {
         });
         penBtn.setOnLongClickListener(v -> {
             selectTool(SketchView.Tool.PEN);
-            penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+            penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor(), sketchView.getLineStyle(), sketchView.isStraightenLines());
             togglePopover(penStudioPopover);
             return true;
         });
@@ -1921,7 +1977,7 @@ public class OverlayService extends Service {
             if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
                 penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
             } else {
-                penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor(), sketchView.getLineStyle(), sketchView.isStraightenLines());
             }
             togglePopover(penStudioPopover);
         });
@@ -2949,7 +3005,9 @@ public class OverlayService extends Service {
     }
 
     private void addPopoversToDock() {
-        dockContainer.addView(penStudioPopover, popoverLayoutParams());
+        LinearLayout.LayoutParams pspLp = popoverLayoutParams();
+        pspLp.width = Math.min(dp(344), getResources().getDisplayMetrics().widthPixels - dp(28));
+        dockContainer.addView(penStudioPopover, pspLp);
         dockContainer.addView(penPopover, popoverLayoutParams());
         dockContainer.addView(hlPopover, popoverLayoutParams());
         dockContainer.addView(inkToTextPopover, popoverLayoutParams());

@@ -18,10 +18,13 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.List;
+
 /**
- * Premium movable, snap-to-edge, collapsible Floating Studio Pill Toolbar for FloatSketch v5.1.2.
- * Organizes controls into tactile clusters separated by hairline dividers:
- * Grip (⋮⋮) | Writing | Style (Color Swatch + Live Size Dot) | Insert & Canvas | History & Collapse.
+ * Slim Docked-by-Default Studio Toolbar with optional Movable Floating Pill Mode for FloatSketch v5.2.
+ * Clusters separated by subtle 1dp Khaki hairlines:
+ * Core Tools (Pen, HL, A✎, Eraser, Lasso) | 3 Quick-Swap Color Dots + ★ Favorite Pens |
+ * Utility & History (Text, Stickers, Wrist Rest, Undo, Redo, ⋯ More).
  */
 public final class StudioToolbarView extends FrameLayout {
 
@@ -32,6 +35,8 @@ public final class StudioToolbarView extends FrameLayout {
         void onEraserClicked(View anchor, boolean wasActive);
         void onLassoClicked();
         void onColorSwatchClicked(View anchor);
+        void onQuickColorSelected(int slot, int color);
+        void onFavoriteApplied(BubblePrefs.FavoritePen fav);
         void onSizeDotClicked(View anchor);
         void onTextClicked();
         void onStickerClicked();
@@ -40,6 +45,7 @@ public final class StudioToolbarView extends FrameLayout {
         void onMoreClicked(View anchor);
         void onUndoClicked();
         void onRedoClicked();
+        void onFloatingChanged(boolean floating);
         void onEdgeChanged(BubblePrefs.DockEdge newEdge);
         void onCollapsedChanged(boolean collapsed);
     }
@@ -48,6 +54,7 @@ public final class StudioToolbarView extends FrameLayout {
     private final BubblePrefs prefs;
     private final OnActionListener listener;
 
+    private boolean floatingMode;
     private BubblePrefs.DockEdge currentEdge;
     private boolean collapsed;
     private boolean wristRestActive = false;
@@ -58,18 +65,22 @@ public final class StudioToolbarView extends FrameLayout {
     private boolean canRedo = false;
     private SketchView.Tool activeTool = SketchView.Tool.PEN;
     private int inkColor = ThemePalette.ESPRESSO;
+    private int activeColorSlot = 0;
     private float sizeDp = BubblePrefs.DEFAULT_PEN_DP;
     private boolean sizeIsHighlighter = false;
+    private boolean favStripVisible = false;
 
     private View capsuleShell;
     private View collapsedHandle;
+    private LinearLayout favStripWrap;
+    private LinearLayout favStripRow;
     private IconGlyphView penBtn, hlBtn, writeTextBtn, eraserBtn, lassoBtn;
-    private ColorRingView colorSwatchView;
+    private final QuickColorDotView[] quickDots = new QuickColorDotView[3];
+    private TextView favBtn;
     private SizeDotView sizeDotView;
     private IconGlyphView textBtn, stickerBtn, handBtn, wristBtn, moreBtn;
     private IconGlyphView undoBtn, redoBtn, collapseBtn;
 
-    // Drag tracking for grip handle
     private float dragDownRawX, dragDownRawY;
     private float dragStartTransX, dragStartTransY;
     private boolean isDragging = false;
@@ -80,8 +91,10 @@ public final class StudioToolbarView extends FrameLayout {
         this.palette = palette;
         this.prefs = prefs;
         this.listener = listener;
+        this.floatingMode = prefs.isStudioPillFloating();
         this.currentEdge = prefs.getStudioPillEdge();
-        this.collapsed = prefs.isStudioPillCollapsed();
+        this.collapsed = floatingMode && prefs.isStudioPillCollapsed();
+        this.inkColor = prefs.getQuickColorSlot(0);
 
         setClipChildren(false);
         setClipToPadding(false);
@@ -89,19 +102,31 @@ public final class StudioToolbarView extends FrameLayout {
         rebuildLayout();
     }
 
-    public BubblePrefs.DockEdge getCurrentEdge() {
-        return currentEdge;
+    public boolean isFloatingMode() { return floatingMode; }
+
+    public void setFloatingMode(boolean floating) {
+        if (this.floatingMode == floating) return;
+        this.floatingMode = floating;
+        prefs.setStudioPillFloating(floating);
+        if (!floating) {
+            this.collapsed = false;
+            this.currentEdge = BubblePrefs.DockEdge.BOTTOM;
+            prefs.setStudioPillCollapsed(false);
+        }
+        rebuildLayout();
+        if (listener != null) listener.onFloatingChanged(floating);
     }
+
+    public BubblePrefs.DockEdge getCurrentEdge() { return currentEdge; }
 
     public boolean isVertical() {
-        return currentEdge == BubblePrefs.DockEdge.LEFT || currentEdge == BubblePrefs.DockEdge.RIGHT;
+        return floatingMode && (currentEdge == BubblePrefs.DockEdge.LEFT || currentEdge == BubblePrefs.DockEdge.RIGHT);
     }
 
-    public boolean isCollapsed() {
-        return collapsed;
-    }
+    public boolean isCollapsed() { return collapsed; }
 
     public void setCollapsed(boolean collapsed) {
+        if (!floatingMode) return;
         if (this.collapsed == collapsed) return;
         this.collapsed = collapsed;
         prefs.setStudioPillCollapsed(collapsed);
@@ -111,7 +136,7 @@ public final class StudioToolbarView extends FrameLayout {
 
     public void setEdge(BubblePrefs.DockEdge edge, boolean animate) {
         BubblePrefs.DockEdge safe = (edge != null) ? edge : BubblePrefs.DockEdge.BOTTOM;
-        boolean orientationChanged = isVerticalEdge(safe) != isVertical();
+        boolean orientationChanged = floatingMode && (isVerticalEdge(safe) != isVertical());
         this.currentEdge = safe;
         prefs.setStudioPillEdge(safe);
         if (orientationChanged) {
@@ -125,8 +150,20 @@ public final class StudioToolbarView extends FrameLayout {
         ViewGroup.LayoutParams rawLp = getLayoutParams();
         if (!(rawLp instanceof FrameLayout.LayoutParams)) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
-        int m = dp(16);
-        int topSafe = dp(56); // stay cleanly clear of header bar when snapped to Top
+
+        if (!floatingMode) {
+            lp.width = LayoutParams.MATCH_PARENT;
+            lp.height = LayoutParams.WRAP_CONTENT;
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.setMargins(0, 0, 0, 0);
+            setLayoutParams(lp);
+            setTranslationX(0f);
+            setTranslationY(0f);
+            return;
+        }
+
+        int m = dp(14);
+        int topSafe = dp(56);
         lp.width = LayoutParams.WRAP_CONTENT;
         lp.height = LayoutParams.WRAP_CONTENT;
         lp.setMargins(m, m, m, m);
@@ -182,8 +219,57 @@ public final class StudioToolbarView extends FrameLayout {
         this.inkColor = color;
         this.sizeDp = sizeDp;
         this.sizeIsHighlighter = isHighlighter;
-        if (colorSwatchView != null) colorSwatchView.setSwatchColor(color);
+        if (quickDots[activeColorSlot] != null) {
+            prefs.setQuickColorSlot(activeColorSlot, color);
+        }
+        refreshQuickDots();
         if (sizeDotView != null) sizeDotView.update(color, sizeDp, isHighlighter);
+        if (penBtn != null && !isHighlighter) {
+            double lum = 0.2126 * Color.red(color) + 0.7152 * Color.green(color) + 0.0722 * Color.blue(color);
+            if ((palette.isDark && lum > 70) || (!palette.isDark && lum < 210)) {
+                penBtn.setIdleIconColor(Color.argb(255, Color.red(color), Color.green(color), Color.blue(color)));
+            }
+        }
+    }
+
+    public void refreshFavoritesStrip() {
+        if (favStripRow == null) return;
+        favStripRow.removeAllViews();
+        List<BubblePrefs.FavoritePen> favs = prefs.getFavoritePens();
+        if (favs.isEmpty()) {
+            TextView hint = new TextView(getContext());
+            hint.setText("Open Pen Studio and tap ☆ to save Favorite Pens");
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            hint.setTextColor(palette.textSecondary);
+            hint.setPadding(dp(8), dp(4), dp(8), dp(4));
+            favStripRow.addView(hint);
+            return;
+        }
+        for (int i = 0; i < favs.size(); i++) {
+            final BubblePrefs.FavoritePen fp = favs.get(i);
+            TextView chip = new TextView(getContext());
+            String name = fp.isHighlighter ? "HL" : fp.engineName.substring(0, 1) + fp.engineName.substring(1).toLowerCase();
+            if ("FINELINER".equalsIgnoreCase(fp.engineName)) name = "Fine";
+            if ("BALLPOINT".equalsIgnoreCase(fp.engineName)) name = "Ball";
+            chip.setText("● " + name + " " + Math.round(fp.sizeDp));
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            chip.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            chip.setTextColor(palette.textPrimary);
+            chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(dp(999));
+            bg.setColor(palette.isDark ? 0xFF33261A : 0xFFEAD4BD);
+            bg.setStroke(dp(1), Color.argb(230, Color.red(fp.color), Color.green(fp.color), Color.blue(fp.color)));
+            chip.setBackground(bg);
+            chip.setOnClickListener(v -> {
+                if (listener != null) listener.onFavoriteApplied(fp);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = dp(6);
+            favStripRow.addView(chip, lp);
+        }
     }
 
     public void setWristRestActive(boolean active) {
@@ -204,16 +290,13 @@ public final class StudioToolbarView extends FrameLayout {
         }
     }
 
-    public View getAnchorForTool(SketchView.Tool tool) {
-        if (tool == SketchView.Tool.HIGHLIGHTER) return hlBtn;
-        if (tool == SketchView.Tool.ERASER) return eraserBtn;
-        if (tool == SketchView.Tool.INK_TO_TEXT) return writeTextBtn;
-        return penBtn;
+    private void refreshQuickDots() {
+        for (int i = 0; i < 3; i++) {
+            if (quickDots[i] != null) {
+                quickDots[i].update(prefs.getQuickColorSlot(i), i == activeColorSlot);
+            }
+        }
     }
-
-    public View getColorSwatchView() { return colorSwatchView; }
-    public View getSizeDotView() { return sizeDotView; }
-    public View getMoreButton() { return moreBtn; }
 
     @SuppressLint("ClickableViewAccessibility")
     private void rebuildLayout() {
@@ -221,154 +304,234 @@ public final class StudioToolbarView extends FrameLayout {
         final boolean vert = isVertical();
         Context ctx = getContext();
 
-        // Rounded floating capsule shell
+        LinearLayout outerStack = new LinearLayout(ctx);
+        outerStack.setOrientation(LinearLayout.VERTICAL);
+        outerStack.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        // Sleek expandable 1-tap Favorite Pens strip
+        favStripWrap = new LinearLayout(ctx);
+        favStripWrap.setOrientation(LinearLayout.HORIZONTAL);
+        favStripWrap.setVisibility(favStripVisible ? VISIBLE : GONE);
+        GradientDrawable favBg = new GradientDrawable();
+        favBg.setShape(GradientDrawable.RECTANGLE);
+        favBg.setCornerRadius(dp(16));
+        favBg.setColor(palette.isDark ? 0xF2241B12 : 0xF2FBECDC);
+        favBg.setStroke(dp(1), palette.border);
+        favStripWrap.setBackground(favBg);
+        favStripWrap.setPadding(dp(8), dp(5), dp(8), dp(5));
+        HorizontalScrollView fScroll = new HorizontalScrollView(ctx);
+        fScroll.setHorizontalScrollBarEnabled(false);
+        favStripRow = new LinearLayout(ctx);
+        favStripRow.setOrientation(LinearLayout.HORIZONTAL);
+        favStripRow.setGravity(Gravity.CENTER_VERTICAL);
+        fScroll.addView(favStripRow);
+        favStripWrap.addView(fScroll);
+        refreshFavoritesStrip();
+
+        LinearLayout.LayoutParams fWrapLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fWrapLp.bottomMargin = dp(6);
+        if (!vert) outerStack.addView(favStripWrap, fWrapLp);
+
+        // Docked full-width slim bar OR floating rounded capsule
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setShape(GradientDrawable.RECTANGLE);
-        pillBg.setCornerRadius(dp(24));
-        pillBg.setColor(palette.isDark ? 0xF2261C12 : 0xF2FBECDC);
-        pillBg.setStroke(dp(1), palette.isDark ? 0x66E4C7AB : 0x55765A40);
+        pillBg.setColor(palette.isDark ? 0xF7241B12 : 0xF7FBECDC);
+        if (floatingMode) {
+            pillBg.setCornerRadius(dp(24));
+            pillBg.setStroke(dp(1), palette.isDark ? 0x66E4C7AB : 0x55765A40);
+        } else {
+            pillBg.setCornerRadius(0f);
+            pillBg.setStroke(0, 0);
+        }
 
         LinearLayout inner = new LinearLayout(ctx);
         inner.setOrientation(vert ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         inner.setGravity(Gravity.CENTER);
-        int pMain = dp(6);
-        int pCross = dp(5);
+        int pMain = dp(floatingMode ? 6 : 8);
+        int pCross = dp(floatingMode ? 5 : 6);
         inner.setPadding(vert ? pCross : pMain, vert ? pMain : pCross,
                 vert ? pCross : pMain, vert ? pMain : pCross);
 
-        // 1. Grip handle (⋮⋮)
-        IconGlyphView grip = makeGlyph(ctx, IconGlyphView.Glyph.GRIP, "Move toolbar");
-        grip.setAlpha(0.75f);
-        grip.setOnTouchListener((v, ev) -> handleGripTouch(ev));
-        inner.addView(grip, makeBtnLp(vert));
+        // Floating drag handle (only in Floating mode)
+        if (floatingMode) {
+            IconGlyphView grip = makeGlyph(ctx, IconGlyphView.Glyph.GRIP, "Move toolbar");
+            grip.setAlpha(0.75f);
+            grip.setOnTouchListener((v, ev) -> handleGripTouch(ev));
+            inner.addView(grip, makeBtnLp(vert, 38));
+            inner.addView(makeDivider(ctx, vert));
+        }
 
-        inner.addView(makeDivider(ctx, vert));
-
-        // 2. Writing Cluster
+        // Cluster 1: Core Writing Tools
         penBtn = makeGlyph(ctx, IconGlyphView.Glyph.PEN, "Pen");
         penBtn.setOnClickListener(v -> {
             if (listener != null) listener.onPenClicked(penBtn, activeTool == SketchView.Tool.PEN);
         });
-        inner.addView(penBtn, makeBtnLp(vert));
+        inner.addView(penBtn, makeBtnLp(vert, 40));
 
         hlBtn = makeGlyph(ctx, IconGlyphView.Glyph.HIGHLIGHTER, "Highlighter");
         hlBtn.setOnClickListener(v -> {
             if (listener != null) listener.onHighlighterClicked(hlBtn, activeTool == SketchView.Tool.HIGHLIGHTER);
         });
-        inner.addView(hlBtn, makeBtnLp(vert));
+        inner.addView(hlBtn, makeBtnLp(vert, 40));
 
         writeTextBtn = makeGlyph(ctx, IconGlyphView.Glyph.WRITE_TEXT, "Write to Text");
         writeTextBtn.setVisibility(showWriteText ? VISIBLE : GONE);
         writeTextBtn.setOnClickListener(v -> {
             if (listener != null) listener.onWriteTextClicked(writeTextBtn);
         });
-        inner.addView(writeTextBtn, makeBtnLp(vert));
+        inner.addView(writeTextBtn, makeBtnLp(vert, 40));
 
         eraserBtn = makeGlyph(ctx, IconGlyphView.Glyph.ERASER, "Eraser");
         eraserBtn.setOnClickListener(v -> {
             if (listener != null) listener.onEraserClicked(eraserBtn, activeTool == SketchView.Tool.ERASER);
         });
-        inner.addView(eraserBtn, makeBtnLp(vert));
+        inner.addView(eraserBtn, makeBtnLp(vert, 40));
 
         lassoBtn = makeGlyph(ctx, IconGlyphView.Glyph.LASSO, "Lasso select");
         lassoBtn.setVisibility(showLasso ? VISIBLE : GONE);
         lassoBtn.setOnClickListener(v -> {
             if (listener != null) listener.onLassoClicked();
         });
-        inner.addView(lassoBtn, makeBtnLp(vert));
+        inner.addView(lassoBtn, makeBtnLp(vert, 40));
 
         inner.addView(makeDivider(ctx, vert));
 
-        // 3. Style Cluster: Color Swatch (with contrast ring) + Live Thickness Indicator Dot
-        colorSwatchView = new ColorRingView(ctx, inkColor, palette.isDark);
-        colorSwatchView.setContentDescription("Ink color");
-        colorSwatchView.setOnClickListener(v -> {
-            if (listener != null) listener.onColorSwatchClicked(colorSwatchView);
-        });
-        inner.addView(colorSwatchView, makeBtnLp(vert));
+        // Cluster 2: 3 Quick-Swap Color Dots + Size Dot + Favorite Pens (★)
+        for (int i = 0; i < 3; i++) {
+            final int slot = i;
+            QuickColorDotView qd = new QuickColorDotView(ctx, palette.isDark);
+            qd.setContentDescription("Quick color " + (i + 1));
+            qd.setOnClickListener(v -> {
+                if (activeColorSlot == slot) {
+                    if (listener != null) listener.onColorSwatchClicked(qd);
+                } else {
+                    activeColorSlot = slot;
+                    int col = prefs.getQuickColorSlot(slot);
+                    inkColor = col;
+                    refreshQuickDots();
+                    if (sizeDotView != null) sizeDotView.update(col, sizeDp, sizeIsHighlighter);
+                    if (listener != null) listener.onQuickColorSelected(slot, col);
+                }
+            });
+            quickDots[i] = qd;
+            inner.addView(qd, makeBtnLp(vert, 34));
+        }
 
         sizeDotView = new SizeDotView(ctx, palette.isDark);
-        sizeDotView.setContentDescription("Stroke thickness");
+        sizeDotView.setContentDescription("Pen Studio & Size");
         sizeDotView.update(inkColor, sizeDp, sizeIsHighlighter);
         sizeDotView.setOnClickListener(v -> {
             if (listener != null) listener.onSizeDotClicked(sizeDotView);
         });
-        inner.addView(sizeDotView, makeBtnLp(vert));
+        inner.addView(sizeDotView, makeBtnLp(vert, 36));
+
+        favBtn = new TextView(ctx);
+        favBtn.setText(favStripVisible ? "★" : "☆");
+        favBtn.setGravity(Gravity.CENTER);
+        favBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        favBtn.setTextColor(favStripVisible ? 0xFFD99A36 : palette.textPrimary);
+        favBtn.setContentDescription("Favorite Pens");
+        favBtn.setOnClickListener(v -> {
+            favStripVisible = !favStripVisible;
+            favStripWrap.setVisibility(favStripVisible ? VISIBLE : GONE);
+            favBtn.setText(favStripVisible ? "★" : "☆");
+            favBtn.setTextColor(favStripVisible ? 0xFFD99A36 : palette.textPrimary);
+            refreshFavoritesStrip();
+        });
+        inner.addView(favBtn, makeBtnLp(vert, 36));
 
         inner.addView(makeDivider(ctx, vert));
 
-        // 4. Insert & Canvas Cluster
+        // Cluster 3: Utility & History
         textBtn = makeGlyph(ctx, IconGlyphView.Glyph.TEXT, "Text box");
         textBtn.setOnClickListener(v -> {
             if (listener != null) listener.onTextClicked();
         });
-        inner.addView(textBtn, makeBtnLp(vert));
+        inner.addView(textBtn, makeBtnLp(vert, 40));
 
         stickerBtn = makeGlyph(ctx, IconGlyphView.Glyph.STICKER, "Stickers & GIFs");
         stickerBtn.setVisibility(showSticker ? VISIBLE : GONE);
         stickerBtn.setOnClickListener(v -> {
             if (listener != null) listener.onStickerClicked();
         });
-        inner.addView(stickerBtn, makeBtnLp(vert));
+        inner.addView(stickerBtn, makeBtnLp(vert, 40));
 
         handBtn = makeGlyph(ctx, IconGlyphView.Glyph.HAND, "Pan canvas");
         handBtn.setOnClickListener(v -> {
             if (listener != null) listener.onHandClicked();
         });
-        inner.addView(handBtn, makeBtnLp(vert));
+        inner.addView(handBtn, makeBtnLp(vert, 40));
 
         wristBtn = makeGlyph(ctx, IconGlyphView.Glyph.WRIST_REST, "Wrist Rest");
         wristBtn.setOnClickListener(v -> {
             if (listener != null) listener.onWristRestClicked();
         });
-        inner.addView(wristBtn, makeBtnLp(vert));
+        inner.addView(wristBtn, makeBtnLp(vert, 40));
 
-        moreBtn = makeGlyph(ctx, IconGlyphView.Glyph.MORE, "More options");
-        moreBtn.setOnClickListener(v -> {
-            if (listener != null) listener.onMoreClicked(moreBtn);
-        });
-        inner.addView(moreBtn, makeBtnLp(vert));
-
-        inner.addView(makeDivider(ctx, vert));
-
-        // 5. History & Collapse Cluster
         undoBtn = makeGlyph(ctx, IconGlyphView.Glyph.UNDO, "Undo");
         undoBtn.setOnClickListener(v -> {
             if (listener != null) listener.onUndoClicked();
         });
-        inner.addView(undoBtn, makeBtnLp(vert));
+        inner.addView(undoBtn, makeBtnLp(vert, 38));
 
         redoBtn = makeGlyph(ctx, IconGlyphView.Glyph.REDO, "Redo");
         redoBtn.setOnClickListener(v -> {
             if (listener != null) listener.onRedoClicked();
         });
-        inner.addView(redoBtn, makeBtnLp(vert));
+        inner.addView(redoBtn, makeBtnLp(vert, 38));
 
-        collapseBtn = makeGlyph(ctx, IconGlyphView.Glyph.COLLAPSE, "Collapse toolbar");
-        collapseBtn.setOnClickListener(v -> setCollapsed(true));
-        inner.addView(collapseBtn, makeBtnLp(vert));
+        moreBtn = makeGlyph(ctx, IconGlyphView.Glyph.MORE, "More options");
+        moreBtn.setOnClickListener(v -> {
+            if (listener != null) listener.onMoreClicked(moreBtn);
+        });
+        inner.addView(moreBtn, makeBtnLp(vert, 38));
 
-        // Wrap in smooth scroll view so narrow portrait phones never clip
-        FrameLayout shell = new FrameLayout(ctx);
+        if (floatingMode) {
+            collapseBtn = makeGlyph(ctx, IconGlyphView.Glyph.COLLAPSE, "Collapse toolbar");
+            collapseBtn.setOnClickListener(v -> setCollapsed(true));
+            inner.addView(collapseBtn, makeBtnLp(vert, 36));
+        }
+
+        // Outer shell container
+        LinearLayout shell = new LinearLayout(ctx);
+        shell.setOrientation(LinearLayout.VERTICAL);
         shell.setBackground(pillBg);
-        shell.setElevation(dp(10));
+        shell.setElevation(dp(floatingMode ? 10 : 6));
+        if (!floatingMode) {
+            // Crisp top hairline divider on docked bar
+            View topLine = new View(ctx);
+            topLine.setBackgroundColor(palette.isDark ? 0x45E4C7AB : 0x40765A40);
+            shell.addView(topLine, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(1)));
+        }
+
         if (vert) {
             ScrollView sv = new ScrollView(ctx);
             sv.setVerticalScrollBarEnabled(false);
             sv.setOverScrollMode(OVER_SCROLL_NEVER);
             sv.addView(inner);
-            shell.addView(sv, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            shell.addView(sv, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         } else {
             HorizontalScrollView hsv = new HorizontalScrollView(ctx);
             hsv.setHorizontalScrollBarEnabled(false);
             hsv.setOverScrollMode(OVER_SCROLL_NEVER);
+            hsv.setFillViewport(!floatingMode);
             hsv.addView(inner);
-            shell.addView(hsv, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            shell.addView(hsv, new LinearLayout.LayoutParams(
+                    floatingMode ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT));
         }
-        capsuleShell = shell;
-        addView(capsuleShell, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
-        // Collapsed sleek floating pill handle
+        outerStack.addView(shell, new LinearLayout.LayoutParams(
+                floatingMode ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT));
+
+        capsuleShell = outerStack;
+        addView(capsuleShell, new LayoutParams(
+                floatingMode ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT));
+
+        // Collapsed floating handle
         LinearLayout mini = new LinearLayout(ctx);
         mini.setOrientation(LinearLayout.HORIZONTAL);
         mini.setGravity(Gravity.CENTER_VERTICAL);
@@ -376,18 +539,18 @@ public final class StudioToolbarView extends FrameLayout {
         GradientDrawable miniBg = new GradientDrawable();
         miniBg.setShape(GradientDrawable.RECTANGLE);
         miniBg.setCornerRadius(dp(22));
-        miniBg.setColor(palette.isDark ? 0xEE342617 : 0xEE342617);
+        miniBg.setColor(0xEE342617);
         miniBg.setStroke(dp(1), 0x88E4C7AB);
         mini.setBackground(miniBg);
         mini.setElevation(dp(10));
 
         IconGlyphView miniPen = new IconGlyphView(ctx, IconGlyphView.Glyph.PEN, "Expand toolbar");
-        miniPen.setButtonSizeDp(24);
+        miniPen.setButtonSizeDp(22);
         miniPen.setAccentColor(ThemePalette.CHAMPAGNE);
         miniPen.setIdleIconColor(ThemePalette.CREAM);
         miniPen.setActiveIconColor(ThemePalette.ESPRESSO);
         miniPen.setClickable(false);
-        mini.addView(miniPen, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        mini.addView(miniPen, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
         TextView miniTxt = new TextView(ctx);
         miniTxt.setText(" Tools");
@@ -401,7 +564,7 @@ public final class StudioToolbarView extends FrameLayout {
         collapsedHandle = mini;
         addView(collapsedHandle, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
-        // Restore live states
+        refreshQuickDots();
         refreshToolState(activeTool);
         setWristRestActive(wristRestActive);
         setHistoryState(canUndo, canRedo);
@@ -409,11 +572,13 @@ public final class StudioToolbarView extends FrameLayout {
     }
 
     private void updateCollapsedVisibility() {
-        if (capsuleShell != null) capsuleShell.setVisibility(collapsed ? GONE : VISIBLE);
-        if (collapsedHandle != null) collapsedHandle.setVisibility(collapsed ? VISIBLE : GONE);
+        boolean showMini = floatingMode && collapsed;
+        if (capsuleShell != null) capsuleShell.setVisibility(showMini ? GONE : VISIBLE);
+        if (collapsedHandle != null) collapsedHandle.setVisibility(showMini ? VISIBLE : GONE);
     }
 
     private boolean handleGripTouch(MotionEvent ev) {
+        if (!floatingMode) return false;
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 dragDownRawX = ev.getRawX();
@@ -439,9 +604,7 @@ public final class StudioToolbarView extends FrameLayout {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (!isDragging) {
-                    if (collapsed) {
-                        setCollapsed(false);
-                    }
+                    if (collapsed) setCollapsed(false);
                     return true;
                 }
                 isDragging = false;
@@ -461,30 +624,20 @@ public final class StudioToolbarView extends FrameLayout {
         float cy = getY() + getHeight() * 0.5f;
         float pw = parent.getWidth();
         float ph = parent.getHeight();
-
-        float dTop = cy;
-        float dBottom = ph - cy;
-        float dLeft = cx;
-        float dRight = pw - cx;
-
+        float dTop = cy, dBottom = ph - cy, dLeft = cx, dRight = pw - cx;
         float min = Math.min(Math.min(dTop, dBottom), Math.min(dLeft, dRight));
         BubblePrefs.DockEdge target;
-        if (min == dLeft && pw > dp(520)) {
-            target = BubblePrefs.DockEdge.LEFT;
-        } else if (min == dRight && pw > dp(520)) {
-            target = BubblePrefs.DockEdge.RIGHT;
-        } else if (min == dTop) {
-            target = BubblePrefs.DockEdge.TOP;
-        } else {
-            target = BubblePrefs.DockEdge.BOTTOM;
-        }
+        if (min == dLeft && pw > dp(520)) target = BubblePrefs.DockEdge.LEFT;
+        else if (min == dRight && pw > dp(520)) target = BubblePrefs.DockEdge.RIGHT;
+        else if (min == dTop) target = BubblePrefs.DockEdge.TOP;
+        else target = BubblePrefs.DockEdge.BOTTOM;
         setEdge(target, true);
     }
 
     private IconGlyphView makeGlyph(Context ctx, IconGlyphView.Glyph glyph, String desc) {
         IconGlyphView v = new IconGlyphView(ctx, glyph, desc);
-        v.setButtonSizeDp(42);
-        v.setPillCornerDp(14f);
+        v.setButtonSizeDp(40);
+        v.setPillCornerDp(13f);
         if (palette.isDark) {
             v.setAccentColor(ThemePalette.CHAMPAGNE);
             v.setIdleIconColor(ThemePalette.CREAM);
@@ -497,8 +650,8 @@ public final class StudioToolbarView extends FrameLayout {
         return v;
     }
 
-    private LinearLayout.LayoutParams makeBtnLp(boolean vert) {
-        int s = dp(42);
+    private LinearLayout.LayoutParams makeBtnLp(boolean vert, int sizeDp) {
+        int s = dp(sizeDp);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(s, s);
         if (vert) {
             lp.topMargin = dp(1);
@@ -517,11 +670,11 @@ public final class StudioToolbarView extends FrameLayout {
                 ? new LinearLayout.LayoutParams(dp(22), dp(1))
                 : new LinearLayout.LayoutParams(dp(1), dp(22));
         if (vert) {
-            lp.topMargin = dp(5);
-            lp.bottomMargin = dp(5);
+            lp.topMargin = dp(4);
+            lp.bottomMargin = dp(4);
         } else {
-            lp.leftMargin = dp(5);
-            lp.rightMargin = dp(5);
+            lp.leftMargin = dp(4);
+            lp.rightMargin = dp(4);
         }
         d.setLayoutParams(lp);
         return d;
@@ -536,26 +689,25 @@ public final class StudioToolbarView extends FrameLayout {
                 getResources().getDisplayMetrics()));
     }
 
-    /** High-contrast ink swatch ring so dark colors never vanish against Espresso or Cream docks. */
-    private static final class ColorRingView extends View {
+    private static final class QuickColorDotView extends View {
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private int swatchColor;
+        private final boolean isDark;
+        private int color = ThemePalette.ESPRESSO;
+        private boolean selected = false;
 
-        ColorRingView(Context ctx, int initialColor, boolean isDarkDock) {
+        QuickColorDotView(Context ctx, boolean isDark) {
             super(ctx);
-            this.swatchColor = initialColor;
+            this.isDark = isDark;
             fill.setStyle(Paint.Style.FILL);
             ring.setStyle(Paint.Style.STROKE);
-            ring.setStrokeWidth(TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, 2f, getResources().getDisplayMetrics()));
-            ring.setColor(isDarkDock ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
             setClickable(true);
             setFocusable(true);
         }
 
-        void setSwatchColor(int color) {
-            this.swatchColor = Color.argb(255, Color.red(color), Color.green(color), Color.blue(color));
+        void update(int argb, boolean sel) {
+            this.color = Color.argb(255, Color.red(argb), Color.green(argb), Color.blue(argb));
+            this.selected = sel;
             invalidate();
         }
 
@@ -563,15 +715,24 @@ public final class StudioToolbarView extends FrameLayout {
         protected void onDraw(Canvas canvas) {
             float cx = getWidth() * 0.5f;
             float cy = getHeight() * 0.5f;
-            float r = TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, 11f, getResources().getDisplayMetrics());
-            fill.setColor(swatchColor);
+            float r = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
+                    selected ? 8.8f : 7.8f, getResources().getDisplayMetrics());
+            fill.setColor(color);
             canvas.drawCircle(cx, cy, r, fill);
+            ring.setStrokeWidth(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f,
+                    getResources().getDisplayMetrics()));
+            ring.setColor(isDark ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
             canvas.drawCircle(cx, cy, r, ring);
+            if (selected) {
+                ring.setStrokeWidth(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.6f,
+                        getResources().getDisplayMetrics()));
+                ring.setColor(isDark ? ThemePalette.CHAMPAGNE : ThemePalette.KHAKI);
+                canvas.drawCircle(cx, cy, r + TypedValue.applyDimension(
+                        TypedValue.COMPLEX_UNIT_DIP, 3.0f, getResources().getDisplayMetrics()), ring);
+            }
         }
     }
 
-    /** Live Thickness Indicator Dot that visibly scales to match active pen/highlighter size. */
     private static final class SizeDotView extends View {
         private final Paint outer = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -604,21 +765,17 @@ public final class StudioToolbarView extends FrameLayout {
             float cx = getWidth() * 0.5f;
             float cy = getHeight() * 0.5f;
             float ringR = TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, 13f, getResources().getDisplayMetrics());
+                    TypedValue.COMPLEX_UNIT_DIP, 11.5f, getResources().getDisplayMetrics());
             canvas.drawCircle(cx, cy, ringR, outer);
 
-            float norm;
-            if (isHighlighter) {
-                norm = (sizeDp - BubblePrefs.MIN_HL_DP) / (BubblePrefs.MAX_HL_DP - BubblePrefs.MIN_HL_DP);
-            } else {
-                norm = (sizeDp - BubblePrefs.MIN_PEN_DP) / (BubblePrefs.MAX_PEN_DP - BubblePrefs.MIN_PEN_DP);
-            }
+            float norm = isHighlighter
+                    ? (sizeDp - BubblePrefs.MIN_HL_DP) / (BubblePrefs.MAX_HL_DP - BubblePrefs.MIN_HL_DP)
+                    : (sizeDp - BubblePrefs.MIN_PEN_DP) / (BubblePrefs.MAX_PEN_DP - BubblePrefs.MIN_PEN_DP);
             norm = Math.max(0f, Math.min(1f, norm));
-            float minR = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2.2f, getResources().getDisplayMetrics());
-            float maxR = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 10.2f, getResources().getDisplayMetrics());
+            float minR = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2.0f, getResources().getDisplayMetrics());
+            float maxR = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 8.8f, getResources().getDisplayMetrics());
             float dotR = minR + (maxR - minR) * (float) Math.sqrt(norm);
             dot.setColor(isDarkDock ? ThemePalette.CREAM : ThemePalette.ESPRESSO);
-            // Slightly tint toward active ink if it contrasts well with the dock
             double lum = 0.2126 * Color.red(color) + 0.7152 * Color.green(color) + 0.0722 * Color.blue(color);
             if ((isDarkDock && lum > 70) || (!isDarkDock && lum < 210)) {
                 dot.setColor(Color.argb(255, Color.red(color), Color.green(color), Color.blue(color)));

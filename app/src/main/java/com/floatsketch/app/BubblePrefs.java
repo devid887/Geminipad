@@ -5,8 +5,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * SharedPreferences-backed configuration for FloatSketch v5.0.
@@ -576,6 +581,235 @@ public final class BubblePrefs {
 
     public void setStudioPillCollapsed(boolean collapsed) {
         prefs.edit().putBoolean(KEY_STUDIO_PILL_COLLAPSED, collapsed).apply();
+    }
+
+    // ==================== V5.2 STUDIO, FAVORITES & LIBRARY PREFS ====================
+
+    private static final String KEY_STUDIO_PILL_FLOATING = "studioPillFloating";
+    private static final String KEY_LINE_STYLE = "penLineStyle";
+    private static final String KEY_STRAIGHTEN_LINES = "penStraightenLines";
+    private static final String KEY_QUICK_COLOR_PREFIX = "quickColorSlot_";
+    private static final String KEY_FAVORITE_PENS = "favoritePensJson";
+    private static final String KEY_LIBRARY_VIEW_MODE = "libraryViewMode";
+    private static final String KEY_LIBRARY_SORT_MODE = "librarySortMode";
+    private static final String KEY_PINNED_COLLAPSED = "libraryPinnedCollapsed";
+
+    private static final int[] DEFAULT_QUICK_COLORS = new int[] {
+            0xFF342617, // Espresso
+            0xFFA65D3F, // Terracotta
+            0xFF4B6B56  // Sage
+    };
+
+    public enum LibraryViewMode {
+        SPINE_LIST("List"),
+        PAPERCLIP_GRID("Grid");
+
+        public final String label;
+
+        LibraryViewMode(String label) {
+            this.label = label;
+        }
+
+        public static LibraryViewMode fromName(String name) {
+            if (name != null) {
+                for (LibraryViewMode m : values()) {
+                    if (m.name().equalsIgnoreCase(name)) return m;
+                }
+            }
+            return SPINE_LIST;
+        }
+    }
+
+    public enum LibrarySortMode {
+        RECENT("Recent"),
+        TITLE("Title"),
+        PAGES("Pages");
+
+        public final String label;
+
+        LibrarySortMode(String label) {
+            this.label = label;
+        }
+
+        public static LibrarySortMode fromName(String name) {
+            if (name != null) {
+                for (LibrarySortMode m : values()) {
+                    if (m.name().equalsIgnoreCase(name)) return m;
+                }
+            }
+            return RECENT;
+        }
+    }
+
+    public static final class FavoritePen {
+        public final String id;
+        public final boolean isHighlighter;
+        public final String engineName;
+        public final float sizeDp;
+        public final int opacityPct;
+        public final String lineStyle;
+        public final boolean straightenLines;
+        public final int color;
+
+        public FavoritePen(String id, boolean isHighlighter, String engineName,
+                           float sizeDp, int opacityPct, String lineStyle,
+                           boolean straightenLines, int color) {
+            this.id = (id != null && !id.isEmpty()) ? id : ("fp_" + UUID.randomUUID().toString().substring(0, 8));
+            this.isHighlighter = isHighlighter;
+            this.engineName = engineName != null ? engineName : (isHighlighter ? "CHISEL" : "BALLPOINT");
+            this.sizeDp = sizeDp;
+            this.opacityPct = opacityPct;
+            this.lineStyle = lineStyle != null ? lineStyle : "SOLID";
+            this.straightenLines = straightenLines;
+            this.color = color;
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("id", id);
+                o.put("hl", isHighlighter);
+                o.put("engine", engineName);
+                o.put("size", sizeDp);
+                o.put("opacity", opacityPct);
+                o.put("line", lineStyle);
+                o.put("straight", straightenLines);
+                o.put("color", color);
+            } catch (JSONException ignored) {
+            }
+            return o;
+        }
+
+        public static FavoritePen fromJson(JSONObject o) {
+            return new FavoritePen(
+                    o.optString("id"),
+                    o.optBoolean("hl", false),
+                    o.optString("engine", "BALLPOINT"),
+                    (float) o.optDouble("size", DEFAULT_PEN_DP),
+                    o.optInt("opacity", 100),
+                    o.optString("line", "SOLID"),
+                    o.optBoolean("straight", false),
+                    o.optInt("color", ThemePalette.ESPRESSO)
+            );
+        }
+
+        public boolean matchesConfig(boolean hl, String eng, float sz, int op, String ls, boolean str, int col) {
+            return isHighlighter == hl
+                    && engineName.equalsIgnoreCase(eng)
+                    && Math.abs(sizeDp - sz) < 0.6f
+                    && Math.abs(opacityPct - op) <= 2
+                    && lineStyle.equalsIgnoreCase(ls)
+                    && straightenLines == str
+                    && color == col;
+        }
+    }
+
+    public boolean isStudioPillFloating() {
+        return prefs.getBoolean(KEY_STUDIO_PILL_FLOATING, false);
+    }
+
+    public void setStudioPillFloating(boolean floating) {
+        prefs.edit().putBoolean(KEY_STUDIO_PILL_FLOATING, floating).apply();
+    }
+
+    public String getLineStyleName() {
+        return prefs.getString(KEY_LINE_STYLE, "SOLID");
+    }
+
+    public void setLineStyleName(String lineStyle) {
+        prefs.edit().putString(KEY_LINE_STYLE, lineStyle != null ? lineStyle : "SOLID").apply();
+    }
+
+    public boolean isStraightenLines() {
+        return prefs.getBoolean(KEY_STRAIGHTEN_LINES, false);
+    }
+
+    public void setStraightenLines(boolean straighten) {
+        prefs.edit().putBoolean(KEY_STRAIGHTEN_LINES, straighten).apply();
+    }
+
+    public int getQuickColorSlot(int slot) {
+        int safe = Math.max(0, Math.min(2, slot));
+        return prefs.getInt(KEY_QUICK_COLOR_PREFIX + safe, DEFAULT_QUICK_COLORS[safe]);
+    }
+
+    public void setQuickColorSlot(int slot, int color) {
+        int safe = Math.max(0, Math.min(2, slot));
+        prefs.edit().putInt(KEY_QUICK_COLOR_PREFIX + safe, color).apply();
+    }
+
+    public List<FavoritePen> getFavoritePens() {
+        List<FavoritePen> list = new ArrayList<>();
+        String raw = prefs.getString(KEY_FAVORITE_PENS, "");
+        if (raw == null || raw.isEmpty()) return list;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null) list.add(FavoritePen.fromJson(o));
+            }
+        } catch (JSONException ignored) {
+        }
+        return list;
+    }
+
+    public void saveFavoritePens(List<FavoritePen> list) {
+        JSONArray arr = new JSONArray();
+        for (FavoritePen fp : list) arr.put(fp.toJson());
+        prefs.edit().putString(KEY_FAVORITE_PENS, arr.toString()).apply();
+    }
+
+    public void toggleFavoritePen(FavoritePen candidate) {
+        List<FavoritePen> list = getFavoritePens();
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).matchesConfig(candidate.isHighlighter, candidate.engineName,
+                    candidate.sizeDp, candidate.opacityPct, candidate.lineStyle,
+                    candidate.straightenLines, candidate.color)) {
+                list.remove(i);
+                saveFavoritePens(list);
+                return;
+            }
+        }
+        list.add(0, candidate);
+        while (list.size() > 16) list.remove(list.size() - 1);
+        saveFavoritePens(list);
+    }
+
+    public boolean isFavoritePen(boolean hl, String eng, float sz, int op, String ls, boolean str, int col) {
+        for (FavoritePen fp : getFavoritePens()) {
+            if (fp.matchesConfig(hl, eng, sz, op, ls, str, col)) return true;
+        }
+        return false;
+    }
+
+    public void removeFavoritePen(String id) {
+        List<FavoritePen> list = getFavoritePens();
+        list.removeIf(fp -> fp.id.equals(id));
+        saveFavoritePens(list);
+    }
+
+    public LibraryViewMode getLibraryViewMode() {
+        return LibraryViewMode.fromName(prefs.getString(KEY_LIBRARY_VIEW_MODE, LibraryViewMode.SPINE_LIST.name()));
+    }
+
+    public void setLibraryViewMode(LibraryViewMode mode) {
+        prefs.edit().putString(KEY_LIBRARY_VIEW_MODE, (mode != null ? mode : LibraryViewMode.SPINE_LIST).name()).apply();
+    }
+
+    public LibrarySortMode getLibrarySortMode() {
+        return LibrarySortMode.fromName(prefs.getString(KEY_LIBRARY_SORT_MODE, LibrarySortMode.RECENT.name()));
+    }
+
+    public void setLibrarySortMode(LibrarySortMode mode) {
+        prefs.edit().putString(KEY_LIBRARY_SORT_MODE, (mode != null ? mode : LibrarySortMode.RECENT).name()).apply();
+    }
+
+    public boolean isPinnedCardCollapsed() {
+        return prefs.getBoolean(KEY_PINNED_COLLAPSED, false);
+    }
+
+    public void setPinnedCardCollapsed(boolean collapsed) {
+        prefs.edit().putBoolean(KEY_PINNED_COLLAPSED, collapsed).apply();
     }
 
     public List<Integer> getCustomSwatches() {

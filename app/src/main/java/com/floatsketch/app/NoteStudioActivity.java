@@ -180,7 +180,8 @@ public class NoteStudioActivity extends Activity {
     private View exitFullscreenPill;
     private boolean fullscreenEnabled = false;
     private StudioToolbarView studioToolbar;
-    private PenStudioPopover penStudioPopover;
+    private PenStudioCard penStudioPopover;
+    private FrameLayout dockSlot;
     private TextView ocrPlaceBtn;
     private TextView ocrAppendBtn;
     private TextView ocrReplaceBtn;
@@ -402,6 +403,8 @@ public class NoteStudioActivity extends Activity {
         sketchView.setPenOpacityPercent(prefs.getPenOpacityPercent(initPen.name()));
         sketchView.setHighlighterSizeDp(prefs.getHighlighterSizeDp(initHl.name()));
         sketchView.setHighlighterOpacityPercent(prefs.getHighlighterOpacityPercent(initHl.name()));
+        sketchView.setLineStyle(SketchView.LineStyle.fromName(prefs.getLineStyleName()));
+        sketchView.setStraightenLines(prefs.isStraightenLines());
         sketchView.setEraserSizeDp(prefs.getEraserSizeDp());
         sketchView.setEraserMode(SketchView.EraserMode.fromName(prefs.getEraserModeName()));
         sketchView.setDefaultTextStyle(
@@ -536,13 +539,16 @@ public class NoteStudioActivity extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
 
-        // Popovers floating cleanly above the Studio Pill (strictly elevated >= 28dp)
-        penStudioPopover = new PenStudioPopover(this, palette, prefs, new PenStudioPopover.OnStyleChangedListener() {
+        // Visual Rising-Nib Pen Studio Card (elevated >= 28dp)
+        penStudioPopover = new PenStudioCard(this, palette, prefs, new PenStudioCard.Listener() {
             @Override
-            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct) {
+            public void onPenChanged(SketchView.PenEngine engine, float sizeDp, int opacityPct,
+                                     SketchView.LineStyle lineStyle, boolean straighten) {
                 sketchView.setPenEngine(engine);
                 sketchView.setPenSizeDp(sizeDp);
                 sketchView.setPenOpacityPercent(opacityPct);
+                sketchView.setLineStyle(lineStyle);
+                sketchView.setStraightenLines(straighten);
                 refreshToolbarState();
             }
 
@@ -553,13 +559,36 @@ public class NoteStudioActivity extends Activity {
                 sketchView.setHighlighterOpacityPercent(opacityPct);
                 refreshToolbarState();
             }
+
+            @Override
+            public void onColorSelected(int argbColor) {
+                sketchView.setInkColor(argbColor);
+                updateColorDot();
+            }
+
+            @Override
+            public void onRequestFullColorPicker() {
+                colorStudioRecolorsSelection = false;
+                togglePopover(colorStudio);
+            }
+
+            @Override
+            public void onFavoriteApplied(BubblePrefs.FavoritePen fav) {
+                applyFavoritePenPreset(fav);
+                closePopovers();
+            }
+
+            @Override
+            public void onCloseRequested() {
+                penStudioPopover.setVisibility(View.GONE);
+            }
         });
         penStudioPopover.setVisibility(View.GONE);
         FrameLayout.LayoutParams pspLp = new FrameLayout.LayoutParams(
-                Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                Math.min(dp(344), getResources().getDisplayMetrics().widthPixels - dp(24)),
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        pspLp.setMargins(dp(16), dp(12), dp(16), dp(82));
+        pspLp.setMargins(dp(12), dp(12), dp(12), dp(12));
         stageHost.addView(penStudioPopover, pspLp);
 
         penMenu = buildPenEngineMenu();
@@ -622,7 +651,7 @@ public class NoteStudioActivity extends Activity {
         FrameLayout.LayoutParams sdLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        sdLp.setMargins(dp(14), 0, dp(14), dp(82));
+        sdLp.setMargins(dp(12), 0, dp(12), dp(12));
         stageHost.addView(stickerDrawer, sdLp);
 
         ocrBar = buildOcrResultBar();
@@ -631,7 +660,7 @@ public class NoteStudioActivity extends Activity {
         FrameLayout.LayoutParams ocrLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        ocrLp.setMargins(dp(16), 0, dp(16), dp(82));
+        ocrLp.setMargins(dp(14), 0, dp(14), dp(12));
         stageHost.addView(ocrBar, ocrLp);
 
         textPromptBar = buildTextPromptBar();
@@ -642,14 +671,6 @@ public class NoteStudioActivity extends Activity {
         tpLp.setMargins(dp(20), 0, dp(20), 0);
         stageHost.addView(textPromptBar, tpLp);
 
-        // Movable, snap-to-edge Floating Studio Pill Toolbar
-        studioToolbar = buildFloatingStudioPill();
-        stageHost.addView(studioToolbar, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-        studioToolbar.applyParentGravityAndMargins(false);
-        positionPopoversForEdge(studioToolbar.getCurrentEdge());
-
         column.addView(stageHost, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -657,6 +678,15 @@ public class NoteStudioActivity extends Activity {
         formattingBar.setElevation(dp(24));
         formattingBar.setVisibility(View.GONE);
         column.addView(formattingBar, matchWrap());
+
+        dockSlot = new FrameLayout(this);
+        dockSlot.setElevation(dp(26));
+        column.addView(dockSlot, matchWrap());
+
+        // Slim Docked-by-Default Studio Toolbar with optional Floating Pill Mode
+        studioToolbar = buildFloatingStudioPill();
+        attachToolbarForCurrentMode();
+        positionPopoversForEdge(studioToolbar.getCurrentEdge());
 
         root.addView(column);
 
@@ -984,12 +1014,67 @@ public class NoteStudioActivity extends Activity {
         dialog.show();
     }
 
+    private void attachToolbarForCurrentMode() {
+        if (studioToolbar == null || dockSlot == null || stageHostRef == null) return;
+        if (studioToolbar.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) studioToolbar.getParent()).removeView(studioToolbar);
+        }
+        if (studioToolbar.isFloatingMode()) {
+            dockSlot.setVisibility(View.GONE);
+            stageHostRef.addView(studioToolbar, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+            studioToolbar.applyParentGravityAndMargins(false);
+        } else {
+            dockSlot.setVisibility(View.VISIBLE);
+            dockSlot.addView(studioToolbar, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM));
+            studioToolbar.applyParentGravityAndMargins(false);
+        }
+        positionPopoversForEdge(studioToolbar.getCurrentEdge());
+    }
+
+    private void applyFavoritePenPreset(BubblePrefs.FavoritePen fp) {
+        if (fp == null) return;
+        if (fp.isHighlighter) {
+            SketchView.HighlighterEngine he = SketchView.HighlighterEngine.fromName(fp.engineName);
+            prefs.setHighlighterEngineName(he.name());
+            prefs.setHighlighterSizeDp(he.name(), fp.sizeDp);
+            prefs.setHighlighterOpacityPercent(he.name(), fp.opacityPct);
+            sketchView.setHighlighterEngine(he);
+            sketchView.setHighlighterSizeDp(fp.sizeDp);
+            sketchView.setHighlighterOpacityPercent(fp.opacityPct);
+            sketchView.setInkColor(fp.color);
+            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+            sketchView.setTool(SketchView.Tool.HIGHLIGHTER);
+        } else {
+            SketchView.PenEngine pe = SketchView.PenEngine.fromName(fp.engineName);
+            SketchView.LineStyle ls = SketchView.LineStyle.fromName(fp.lineStyle);
+            prefs.setPenEngineName(pe.name());
+            prefs.setPenSizeDp(pe.name(), fp.sizeDp);
+            prefs.setPenOpacityPercent(pe.name(), fp.opacityPct);
+            prefs.setLineStyleName(ls.name());
+            prefs.setStraightenLines(fp.straightenLines);
+            sketchView.setPenEngine(pe);
+            sketchView.setPenSizeDp(fp.sizeDp);
+            sketchView.setPenOpacityPercent(fp.opacityPct);
+            sketchView.setLineStyle(ls);
+            sketchView.setStraightenLines(fp.straightenLines);
+            sketchView.setInkColor(fp.color);
+            if (currentDocMode.equals(DOC_TEXT)) setDocMode(DOC_HYBRID);
+            sketchView.setTool(SketchView.Tool.PEN);
+        }
+        refreshToolbarState();
+    }
+
     private StudioToolbarView buildFloatingStudioPill() {
         StudioToolbarView pill = new StudioToolbarView(this, palette, prefs, new StudioToolbarView.OnActionListener() {
             @Override
             public void onPenClicked(View anchor, boolean wasActive) {
                 if (wasActive) {
-                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor(),
+                            sketchView.getLineStyle(), sketchView.isStraightenLines());
                     togglePopover(penStudioPopover);
                 } else {
                     closePopovers();
@@ -1047,11 +1132,25 @@ public class NoteStudioActivity extends Activity {
             }
 
             @Override
+            public void onQuickColorSelected(int slot, int color) {
+                sketchView.setInkColor(color);
+                if (penStudioPopover != null && penStudioPopover.getVisibility() == View.VISIBLE) {
+                    penStudioPopover.updateInkColor(color);
+                }
+            }
+
+            @Override
+            public void onFavoriteApplied(BubblePrefs.FavoritePen fav) {
+                applyFavoritePenPreset(fav);
+            }
+
+            @Override
             public void onSizeDotClicked(View anchor) {
                 if (sketchView.getTool() == SketchView.Tool.HIGHLIGHTER) {
                     penStudioPopover.showHighlighter(sketchView.getHighlighterEngine(), sketchView.getCurrentInkColor());
                 } else {
-                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor());
+                    penStudioPopover.showPen(sketchView.getPenEngine(), sketchView.getCurrentInkColor(),
+                            sketchView.getLineStyle(), sketchView.isStraightenLines());
                 }
                 togglePopover(penStudioPopover);
             }
@@ -1100,6 +1199,11 @@ public class NoteStudioActivity extends Activity {
             }
 
             @Override
+            public void onFloatingChanged(boolean floating) {
+                attachToolbarForCurrentMode();
+            }
+
+            @Override
             public void onEdgeChanged(BubblePrefs.DockEdge newEdge) {
                 positionPopoversForEdge(newEdge);
             }
@@ -1116,12 +1220,13 @@ public class NoteStudioActivity extends Activity {
 
     private void positionPopoversForEdge(BubblePrefs.DockEdge edge) {
         if (stageHostRef == null) return;
-        int bottomM = (edge == BubblePrefs.DockEdge.BOTTOM) ? dp(82) : dp(16);
-        int topM = (edge == BubblePrefs.DockEdge.TOP) ? dp(126) : dp(16);
-        int grav = (edge == BubblePrefs.DockEdge.TOP)
+        boolean floating = studioToolbar != null && studioToolbar.isFloatingMode();
+        int bottomM = floating ? ((edge == BubblePrefs.DockEdge.BOTTOM) ? dp(82) : dp(16)) : dp(12);
+        int topM = (floating && edge == BubblePrefs.DockEdge.TOP) ? dp(126) : dp(12);
+        int grav = (floating && edge == BubblePrefs.DockEdge.TOP)
                 ? (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
                 : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        View[] pops = new View[] { penStudioPopover, penMenu, hlMenu, inkToTextMenu, eraserMenu, boardsMenu, colorStudio, ocrBar };
+        View[] pops = new View[] { penStudioPopover, penMenu, hlMenu, inkToTextMenu, eraserMenu, boardsMenu, colorStudio, ocrBar, stickerDrawer };
         for (View p : pops) {
             if (p != null && p.getLayoutParams() instanceof FrameLayout.LayoutParams) {
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) p.getLayoutParams();
@@ -1966,6 +2071,17 @@ public class NoteStudioActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         aLp.topMargin = dp(8);
 
+        TextView floatPill = makeMenuPill(
+                studioToolbar != null && studioToolbar.isFloatingMode() ? "Dock Toolbar" : "Float Toolbar",
+                studioToolbar != null && studioToolbar.isFloatingMode());
+        floatPill.setOnClickListener(v -> {
+            closePopovers();
+            if (studioToolbar != null) {
+                studioToolbar.setFloatingMode(!studioToolbar.isFloatingMode());
+            }
+        });
+        actRow.addView(floatPill, menuItemLp());
+
         TextView fsPill = makeMenuPill(fullscreenEnabled ? "Exit Full-Screen" : "Full-Screen", fullscreenEnabled);
         fsPill.setOnClickListener(v -> {
             closePopovers();
@@ -2718,7 +2834,7 @@ public class NoteStudioActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        lp.bottomMargin = dp(82);
+        lp.bottomMargin = dp(12);
         return lp;
     }
 
